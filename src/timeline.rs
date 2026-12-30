@@ -8,7 +8,7 @@ pub enum Kind { Fired, Hit, Half, Moves, Tears, Head, Skin, Peak, Through, Caugh
 pub struct Event { pub at: usize, pub t: f64, pub shot: usize, pub kind: Kind, pub text: String }
 impl Kind {
     pub fn color(self) -> Color32 { match self { Kind::Fired => Color32::from_rgb(228, 232, 236), Kind::Hit => Color32::from_rgb(90, 176, 255), Kind::Half => Color32::from_rgb(140, 160, 185), Kind::Moves => Color32::from_rgb(95, 201, 138), Kind::Peak => Color32::from_rgb(60, 170, 110), Kind::Tears => Color32::from_rgb(240, 181, 74), Kind::Head | Kind::Through | Kind::Skin => Color32::from_rgb(255, 122, 102), Kind::Caught => Color32::from_rgb(95, 201, 138) } }
-    fn short(self) -> &'static str { match self { Kind::Fired => "fired", Kind::Hit => "hit", Kind::Half => "half speed", Kind::Moves => "back moves", Kind::Tears => "tears", Kind::Head => "reaches head", Kind::Skin => "skin breaks", Kind::Peak => "peak bulge", Kind::Through => "through", Kind::Caught => "outcome" } }
+    pub fn short(self) -> &'static str { match self { Kind::Fired => "fired", Kind::Hit => "hit", Kind::Half => "half speed", Kind::Moves => "back moves", Kind::Tears => "tears", Kind::Head => "reaches head", Kind::Skin => "skin breaks", Kind::Peak => "peak bulge", Kind::Through => "through", Kind::Caught => "outcome" } }
 }
 
 /// Events of every shot in time order. Times are those of the recorded frames, so they are as exact as the frame spacing.

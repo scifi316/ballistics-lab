@@ -57,7 +57,8 @@ impl Painter {
         Ok(Painter { cp: prog(BV, CF)?, kept: vec![], bp: prog(BV, BF)?, pp: prog(&VS.replacen("void main", &format!("{RAMP}\nvoid main"), 1), FS)?, xp: prog(XV, XF)?, vao: gl.create_vertex_array()?, xvao: gl.create_vertex_array()?, vb: gl.create_buffer()?, sb: gl.create_buffer()?, tex: gl.create_texture()?, up: None, ust: None, xup: None, n: 0, sp: prog(SV, SF)?, sv: [(gl.create_vertex_array()?, gl.create_buffer()?), (gl.create_vertex_array()?, gl.create_buffer()?)], skey: 0 })
     } }
     /// Shows a pane, drawing it anew only if something in it has changed. `slot` is the pane's number, `view` its place in pixels.
-    pub fn show(&mut self, gl: &glow::Context, scene: &Scene, slot: usize, view: [i32; 4], screen: Option<glow::Framebuffer>) { unsafe {
+    pub fn show(&mut self, gl: &glow::Context, scene: &Scene, slot: usize, view: [i32; 4]) { unsafe {
+        let screen = std::num::NonZeroU32::new(gl.get_parameter_i32(glow::DRAW_FRAMEBUFFER_BINDING) as u32).map(glow::NativeFramebuffer); // the window, or the canvas of a film
         let [x, y, w, h] = view; let key = match scene { Scene::Points(s) => s.sum(), Scene::Xray(s) => s.sum() }; while self.kept.len() <= slot { self.kept.push(None) }
         if self.kept[slot].as_ref().is_some_and(|k| k.size != (w, h)) { let k = self.kept[slot].take().unwrap(); gl.delete_framebuffer(k.many); gl.delete_framebuffer(k.one); gl.delete_texture(k.tex); for r in k.rb { gl.delete_renderbuffer(r) } }
         if self.kept[slot].is_none() { match Self::keep(gl, w, h) { Ok(k) => self.kept[slot] = Some(k), Err(e) => { eprintln!("{e}"); gl.bind_framebuffer(glow::FRAMEBUFFER, screen); return self.draw(gl, scene) } } }

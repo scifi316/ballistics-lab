@@ -4,6 +4,7 @@ use std::{env, path::PathBuf, process::Command};
 fn main() {
     winresource::WindowsResource::new().set_icon("assets/icon.ico").set("ProductName", "Ballistics Lab").set("FileDescription", "Ballistics Lab").compile().expect("icon");
     println!("cargo:rerun-if-changed=cuda/solver.cu");
+    println!("cargo:rerun-if-changed=assets/icon.ico");
     println!("cargo:rerun-if-env-changed=CUDA_PATH");
     println!("cargo:rerun-if-env-changed=BL_QUICK"); // this card generation only, for quick builds
     let cuda = env::var("CUDA_PATH").map(PathBuf::from).unwrap_or_else(|_| {

@@ -35,6 +35,9 @@ impl Player {
         let bytes: usize = c.0.values().map(|p| p.points.len()).sum(); if bytes > 1_500_000_000 { let at = self.at; let far = c.0.keys().copied().max_by_key(|&k| if k < at { k + n - at } else { k - at }); if let Some(k) = far { c.0.remove(&k); } }
         c.0.get(&self.at).cloned()
     }
+    /// one frame, straight from disk
+    pub fn frame(dir: &Path, m: &Meta, stat: &[Arc<Static>], i: usize) -> Result<Picture> { load(dir, m, stat, i) }
+    pub fn folder(&self) -> &Path { &self.dir }
     pub fn load_speed(&self) -> f64 { use rayon::prelude::*; let n = self.meta.frames.len().min(60); let t = std::time::Instant::now(); (0..n).into_par_iter().for_each(|i| { let _ = load(&self.dir, &self.meta, &self.stat, i); }); n as f64 / t.elapsed().as_secs_f64() }
     /// loads the first, middle and last frame
     pub fn test(&self) -> Result<()> { let n = self.meta.frames.len(); for i in [0, n / 2, n - 1] { let q = load(&self.dir, &self.meta, &self.stat, i)?; let x = &self.meta.xray; if q.points.len() != 12 * self.stat[q.stage].n || q.xray.len() != x.w * x.h * x.nm { bail!("frame {i} has the wrong size") } } Ok(()) }

@@ -1,3 +1,5 @@
+<img src="docs/icon.png" alt="App icon: a bullet coming through a steel plate" width="120" align="right">
+
 # Ballistics Lab
 
 A Windows app that simulates bullets hitting armor in 3D with millions of particles, then plays the result back as a side profile, an x-ray and a 3D cutaway.
@@ -9,19 +11,27 @@ You can change the bullet, every armor layer and every material.
 
 *A 7.62 mm bullet at 847 m/s going through hex alumina tiles backed by UHMWPE, cut open to show the inside.*
 
-- 80 bullets (handgun, rifle, subsonic, armor piercing with steel, tungsten and carbide cores, shotgun, fragments) and 80 materials, all editable, with search and filters
+- 104 bullets (handgun, rifle from .17 HMR to .408 CheyTac and .50 BMG, subsonic, armor piercing with steel, tungsten and carbide cores, shotgun, fragments) and 81 materials, all editable, with search and filters
 - Sheets of any size: rectangle, rounded, circle or hexagon, in one piece or as square, brick or hex tiles
 - Up to three shots, each with its own bullet, speed, angle and position
 - A search for the speed at which a bullet starts to go through
-- Color by material, speed, stress, strain, heat, damage or pressure; saves images and videos
-- A custom view with up to four panes, such as speed and damage at once, recorded together
+- Color by material, speed, stress, strain, heat, damage or pressure; saves images
+- 4K videos with the bullet cut open, the live state of every armor layer, a timeline of events, a slower ending and the result
+- An optional head of skin and ballistic gelatin behind the armor
+- Pause and continue, also after a restart; finished runs can go on for longer
+- A run manager to compare, sort, filter and delete runs
+- A custom view with up to four panes, such as speed and damage at once, recorded together, and nine backgrounds
 - Total thickness and weight of the armor at a glance, and live CPU, GPU and memory use
 
 **[Download the latest release](https://github.com/scifi316/ballistics-lab/releases/latest)** (Windows, includes seven calculated examples)
 
 ## See it in action
 
-These are the examples that come with the app, recorded from its own window.
+A video saved by the app:
+
+![A video with four views of a 7.62 mm bullet going through ceramic tiles, the bullet cut open, the state of each layer and a timeline](docs/video.gif)
+
+Most of these are examples that come with the app:
 
 <table>
 <tr>
@@ -37,7 +47,8 @@ These are the examples that come with the app, recorded from its own window.
 <td width="50%" valign="top"><img src="docs/playback.jpg" alt="The app playing back a finished run" width="100%"><br><b>The app:</b> settings on the left, playback and event timeline in the middle, results on the right.</td>
 </tr>
 <tr>
-<td colspan="2" valign="top"><img src="docs/custom.gif" alt="The same shot shown twice, colored by speed above and by damage below" width="100%"><br><b>Custom view:</b> speed above, damage below, saved as one video.</td>
+<td width="50%" valign="top"><img src="docs/head.gif" alt="A 9 mm bullet going through thin steel into a block of skin and gelatin, colored by speed above, in 3D below" width="100%"><br><b>With a head:</b> 9 mm through 2 mm of mild steel into skin and gelatin. Speed above, 3D below.</td>
+<td width="50%" valign="top"><img src="docs/runs.jpg" alt="A table of runs with outcome, bulge, weight, time and storage" width="100%"><br><b>Run manager:</b> compare, sort, filter and delete runs.</td>
 </tr>
 </table>
 
@@ -100,7 +111,7 @@ Setting tips:
 - **Longest time per shot**: if the bulge was still growing when time ran out, raise it. Metal needs 100 to 250 µs, large UHMWPE sheets 400 to 800.
 - **Find ballistic limit** fires at several speeds and closes in on where the bullet starts to go through.
 - Changing anything while you look at a finished run starts a new simulation based on it.
-- **Compare** lists all your runs side by side.
+- **Manage runs** lists all your runs side by side.
 
 ## Pause and continue
 
@@ -125,11 +136,26 @@ In the 3D view, drag to turn, scroll to zoom and right-drag to move.
 
 **Background** changes what is behind the simulation: dark, black, gray, white, studio, three grids with a line every 10 mm, or your own color. Images and videos include it. In 3D, untick **Head** to see the back of the armor.
 
-**Custom view** shows two to four panes of the same moment. Pick a layout under **Panes**, then choose for each pane a section, 3D view, x-ray or graph, and its color. It starts with speed and damage. **Save video** records all panes in one file, and your layout is kept for next time.
+**Custom view** shows two to four panes of the same moment. Pick a layout under **Panes**, then choose for each pane a section, 3D view, x-ray or graph, and its color. It starts with speed and damage. Your layout is kept for next time.
+
+## Videos and images
+
+**Save video** records the whole run at the playback speed next to it, in 3840 × 2160 pixels (2880 × 3000 with three panes above each other), so that every pane has at least 860 lines. Besides the view you have open it shows:
+
+- the bullet cut open, with its size, weight, speed and energy
+- the armor stack to scale, with the thickness of each layer and what is happening to it right now: intact, under load, straining, denting, plies separating, cracking, tearing, crushed or broken through
+- a timeline with all events
+- the last part in slow motion, then the result
+
+The state of a layer is worked out from the particles around the impact. It needs a recording made with version 1.0 or later. **Save image** saves the current moment in the same layout. Both go to `exports`: MP4 if [ffmpeg](https://ffmpeg.org) is installed, otherwise a much larger AVI.
+
+## Managing runs
+
+Search and sort the run list on the right, or press **Manage runs** for a table. Click a heading to sort by it. Filter by words, outcome, age or size, click rows to select them (Shift-click for a range), then delete them or clear their saved states. Deleting cannot be undone. Runs that are being calculated cannot be selected.
 
 The bar along the bottom shows if a simulation is working, with CPU and GPU use over the last two minutes, the memory this program takes and the graphics memory in use. Point at a figure for details. The result of each new run also lists the memory it needed.
 
-Runs are kept in `data\runs`. The run list shows how much storage each one uses and how long it took to calculate, with the total next to **Runs**; **Compare** shows the same as columns. Delete runs you no longer need from the app. Images and videos go to `exports` (MP4 if [ffmpeg](https://ffmpeg.org) is installed, otherwise AVI).
+Runs are kept in `data\runs`. The run list shows how much storage each one uses and how long it took to calculate, with the total next to **Runs**.
 
 ## Examples
 
@@ -151,7 +177,7 @@ The release has them already calculated. In the source code they are settings on
 |---|---|
 | "No NVIDIA card found" | Check that the PC has an NVIDIA card, then update its driver. |
 | "Not started: needs about ... GB of graphics memory" | Use a coarser grid or a smaller sheet, or close other programs that use the card. |
-| The run is much slower than the estimate | Close games and other programs using the card. On a laptop, plug it in and make it use the NVIDIA card. |
+| The run is much slower than the estimate | Turn off the head if you don't need it. Close games and other programs using the card. On a laptop, plug it in and make it use the NVIDIA card. |
 | "The simulation went unstable" | It already retried with shorter time steps. Use a finer grid, or check edited material values. |
 | Runs are not saved | Move the folder somewhere you can write to, not `Program Files`. |
 | Anything else | Each run's folder in `data\runs` has a `log.txt`. Please open an issue and attach it with `config.json`. |
@@ -249,7 +275,7 @@ UHMWPE 4.1 mm: [Bian et al. 2024](https://pmc.ncbi.nlm.nih.gov/articles/PMC11548
 ## Files
 
 `cuda/solver.cu` physics · `src/sim.rs` geometry, grid, stages · `src/record.rs` shot tracking, outcome, recording · `src/state.rs` saved states for going on later · `src/model.rs` settings and bullets · `src/sheet.rs` outlines, tiles, graded grid ·
-`src/app.rs`, `view.rs`, `pick.rs`, `number.rs`, `draw.rs`, `scene.rs`, `timeline.rs`, `player.rs`, `export.rs` the window · `src/usage.rs` CPU, GPU and memory use · `src/store.rs` runs and queue · `src/checks.rs` the checks above · `assets` material and bullet library.
+`src/app.rs`, `runs.rs`, `film.rs`, `live.rs`, `view.rs`, `pick.rs`, `number.rs`, `draw.rs`, `scene.rs`, `timeline.rs`, `player.rs`, `export.rs` the window · `src/usage.rs` CPU, GPU and memory use · `src/store.rs` runs and queue · `src/checks.rs` the checks above · `assets` material and bullet library.
 
 ## Credits
 
