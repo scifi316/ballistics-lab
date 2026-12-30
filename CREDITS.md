@@ -69,6 +69,8 @@ Other dimensions are estimates. The names of cartridges and products belong to t
 | Speed limits of 6.35 mm titanium and 3.8 mm 2024-T3 | "Ballistic Experiments With Titanium and Aluminum Targets", DOT/FAA/AR-01/21, 2001 |
 | 9 mm on 2 mm steel | [doi:10.1515/mt-2022-0035](https://www.degruyterbrill.com/document/doi/10.1515/mt-2022-0035/pdf) |
 | Bulge of UHMWPE | Zhu et al., [Polymers 16(10), 1427, 2024](https://www.mdpi.com/2073-4360/16/10/1427); US Army Research Laboratory, [Hybridized Thermoplastic Laminates](https://www.govinfo.gov/content/pkg/GOVPUB-D101-PURL-gpo56808/pdf/GOVPUB-D101-PURL-gpo56808.pdf) |
+| Steel ball in 10 % gelatin | The standard calibration shot, 85 ± 5 mm at 180 m/s, set by M. L. Fackler and J. A. Malinowski; read in search extracts of later papers, such as [doi:10.1007/s00414-015-1309-9](https://link.springer.com/content/pdf/10.1007/s00414-015-1309-9.pdf) |
+| Speed at which a fragment breaks skin | Goat skin, [BMJ Military Health](https://militaryhealth.bmj.com/node/138911), and a human skin simulant, [JoVE summary](https://visualize.jove.com/15837009-ballistic-skin-simulant); both read in search extracts only |
 
 ## Software
 

@@ -6,12 +6,13 @@ type P2 = [f64; 2];
 /// Vertices of 11 floats: position, normal, colour with alpha, and the shot that moves it (0 = nothing).
 #[derive(Clone, Default)]
 pub struct Bodies { pub tris: Vec<f32>, pub lines: Vec<f32>, pub shots: Vec<ShotMark>, pub thick: f64, pub panel: f64, pub key: u64, /// extra depth taken by layers spread apart
-    pub spread: f64, pub corner: [f32; 3], pub head: Option<[f32; 3]> }
+    pub spread: f64, pub corner: [f32; 3], /// from the front of the armour to the back of the head
+    pub deep: f64, pub head: Option<[f32; 3]> }
 #[derive(Clone)]
 pub struct ShotMark { pub dir: [f32; 3], pub at: [f32; 3], pub text: String }
 pub const GAP: f64 = 16.0; // how far back bullets are drawn from where they start
 
-pub struct Input<'a> { pub lib: &'a Library, pub sheet: &'a Sheet, pub layers: &'a [Layer], pub bullets: Vec<Option<(Bullet, f64)>>, pub shots: &'a [Shot], pub edge: &'a str, pub standoff: f64, pub cut: Option<(bool, f64)>, pub spread: bool }
+pub struct Input<'a> { pub lib: &'a Library, pub sheet: &'a Sheet, pub layers: &'a [Layer], pub bullets: Vec<Option<(Bullet, f64)>>, pub shots: &'a [Shot], pub edge: &'a str, pub standoff: f64, pub flesh: Option<&'a Head>, pub cut: Option<(bool, f64)>, pub spread: bool }
 
 pub fn outline(s: &Sheet) -> Vec<P2> {
     let (a, b) = s.half(); let arc = |cx: f64, cy: f64, r: f64, t0: f64, n: usize, span: f64| (0..=n).map(move |i| { let t = t0 + span * i as f64 / n as f64; [cx + r * t.cos(), cy + r * t.sin()] }); let q = std::f64::consts::FRAC_PI_2;
@@ -62,7 +63,10 @@ impl Bodies {
         if q.layers.is_empty() { for i in 0..out.len() { let (p, r) = (out[i], out[(i + 1) % out.len()]); o.line([p[0], p[1], 0.], [r[0], r[1], 0.], dim, 0) } }
         else if q.edge != "free" { // the frame the sheet rests on or is clamped by
             let rim = (a.min(b) * 0.1).min(5.); let (sx, sy) = ((a - rim) / a, (b - rim) / b); let c = [0.27, 0.31, 0.36]; for i in 0..out.len() { let (p, r) = (out[i], out[(i + 1) % out.len()]); if (p[0] - r[0]).hypot(p[1] - r[1]) < 1e-9 { continue } let s = half(vec![p, r, [r[0] * sx, r[1] * sy], [p[0] * sx, p[1] * sy]]); o.prism(&s, z + 0.05, z + 5., c); if q.edge == "clamped" { o.prism(&s, -5., -0.05, c) } } }
-        if q.standoff > 0. && !q.layers.is_empty() && !q.spread { let h = z + q.standoff; let c = [0.94, 0.71, 0.29, 1.]; for i in 0..out.len() { let (p, r) = (out[i], out[(i + 1) % out.len()]); o.line([p[0], p[1], h], [r[0], r[1], h], c, 0) } let (k, m) = (a * 0.12, b * 0.12); o.line([-k, 0., h], [k, 0., h], c, 0); o.line([0., -m, h], [0., m, h], c, 0); o.head = Some([h as f32, b as f32, 0.]) }
+        o.deep = o.thick; if let Some(f) = q.flesh.filter(|_| !q.layers.is_empty() && !q.spread) { // a block of skin and flesh, as far around the shots as it is calculated
+            let h = z + q.standoff; let mut r = [f64::MAX, f64::MIN, f64::MAX, f64::MIN]; for s in q.shots { let (t, p) = (s.angle.to_radians().tan(), s.dir.to_radians()); for d in [h, h + f.depth] { let (x, y) = (s.x + d * t * p.cos(), s.y + d * t * p.sin()); r = [r[0].min(x), r[1].max(x), r[2].min(y), r[3].max(y)] } }
+            let b = half(clip_to(vec![[r[1] + 50., r[3] + 50.], [r[0] - 50., r[3] + 50.], [r[0] - 50., r[2] - 50.], [r[1] + 50., r[2] - 50.]], &out)); let c = |k: &str| q.lib.mat(k).map_or([0.8, 0.6, 0.5], |m| m.rgb()); o.prism(&b, h, h + f.skin, c(&f.skin_mat)); o.prism(&b, h + f.skin, h + f.depth, c(&f.flesh_mat)); o.deep = h + f.depth; o.head = Some([h as f32, b.iter().map(|p| p[1]).fold(f64::MIN, f64::max) as f32, 0.]) }
+        if q.standoff > 0. && !q.layers.is_empty() && !q.spread { let h = z + q.standoff; let c = [0.94, 0.71, 0.29, 1.]; if q.flesh.is_none() { for i in 0..out.len() { let (p, r) = (out[i], out[(i + 1) % out.len()]); o.line([p[0], p[1], h], [r[0], r[1], h], c, 0) } let (k, m) = (a * 0.12, b * 0.12); o.line([-k, 0., h], [k, 0., h], c, 0); o.line([0., -m, h], [0., m, h], c, 0); } if o.head.is_none() { o.head = Some([h as f32, b as f32, 0.]) } }
         for (i, s) in q.shots.iter().enumerate() {
             let (th, ph, yw) = (s.angle.to_radians(), s.dir.to_radians(), s.yaw.to_radians()); let dir = |t: f64| [t.sin() * ph.cos(), t.sin() * ph.sin(), t.cos()]; let (d, ax) = (dir(th), dir(th + yw)); let c = SHOT[i.min(2)]; let c = [c[0], c[1], c[2], 1.]; let hit = [s.x, s.y, 0.]; let mut text = format!("{}", i + 1); let mut reach = 6.; let mut r = 4.5;
             if let Some((b, l)) = q.bullets.get(i).and_then(|b| b.as_ref()) {

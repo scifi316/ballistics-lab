@@ -42,7 +42,7 @@ impl Player {
     /// `speed` is simulated microseconds per second; waits for frames that are not loaded yet
     pub fn tick(&mut self, now: f64, speed: f64) {
         let f = &self.meta.frames; let n = f.len(); if !self.playing { self.clock = now; self.head = f[self.at].t; return }
-        if self.at + 1 >= n { if now - self.clock > 0.9 && self.meta.status == "done" { self.at = 0; self.head = f[0].t; self.clock = now } return }
+        if self.at + 1 >= n { if now - self.clock > 0.9 && self.meta.status != "running" { self.at = 0; self.head = f[0].t; self.clock = now } return }
         let want = self.head + (now - self.clock).clamp(0.0, 0.1) * speed; self.clock = now; let i = f.partition_point(|q| q.t <= want).max(1) - 1; if i <= self.at { self.head = want; return }
         match (self.at + 1..=i).rev().find(|&j| self.has(j)) { Some(j) => { self.head = if j == i { want } else { self.meta.frames[j].t }; self.at = j } None => self.head = self.meta.frames[self.at + 1].t }
     }

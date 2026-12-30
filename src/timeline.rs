@@ -3,12 +3,12 @@ use crate::record::{Frame, Meta};
 use eframe::egui::*;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Kind { Fired, Hit, Half, Moves, Tears, Head, Peak, Through, Caught }
+pub enum Kind { Fired, Hit, Half, Moves, Tears, Head, Skin, Peak, Through, Caught }
 #[derive(Clone, Debug)]
 pub struct Event { pub at: usize, pub t: f64, pub shot: usize, pub kind: Kind, pub text: String }
 impl Kind {
-    pub fn color(self) -> Color32 { match self { Kind::Fired => Color32::from_rgb(228, 232, 236), Kind::Hit => Color32::from_rgb(90, 176, 255), Kind::Half => Color32::from_rgb(140, 160, 185), Kind::Moves => Color32::from_rgb(95, 201, 138), Kind::Peak => Color32::from_rgb(60, 170, 110), Kind::Tears => Color32::from_rgb(240, 181, 74), Kind::Head | Kind::Through => Color32::from_rgb(255, 122, 102), Kind::Caught => Color32::from_rgb(95, 201, 138) } }
-    fn short(self) -> &'static str { match self { Kind::Fired => "fired", Kind::Hit => "hit", Kind::Half => "half speed", Kind::Moves => "back moves", Kind::Tears => "tears", Kind::Head => "reaches head", Kind::Peak => "peak bulge", Kind::Through => "through", Kind::Caught => "outcome" } }
+    pub fn color(self) -> Color32 { match self { Kind::Fired => Color32::from_rgb(228, 232, 236), Kind::Hit => Color32::from_rgb(90, 176, 255), Kind::Half => Color32::from_rgb(140, 160, 185), Kind::Moves => Color32::from_rgb(95, 201, 138), Kind::Peak => Color32::from_rgb(60, 170, 110), Kind::Tears => Color32::from_rgb(240, 181, 74), Kind::Head | Kind::Through | Kind::Skin => Color32::from_rgb(255, 122, 102), Kind::Caught => Color32::from_rgb(95, 201, 138) } }
+    fn short(self) -> &'static str { match self { Kind::Fired => "fired", Kind::Hit => "hit", Kind::Half => "half speed", Kind::Moves => "back moves", Kind::Tears => "tears", Kind::Head => "reaches head", Kind::Skin => "skin breaks", Kind::Peak => "peak bulge", Kind::Through => "through", Kind::Caught => "outcome" } }
 }
 
 /// Events of every shot in time order. Times are those of the recorded frames, so they are as exact as the frame spacing.
@@ -22,7 +22,8 @@ pub fn events(m: &Meta) -> Vec<Event> {
         if let Some(i) = first(&|q| q.bulge > b0 + 0.5) { add(i, Kind::Moves, "back face starts to move".into()) }
         if let Some(i) = first(&|q| q.v < 0.5 * v0) { add(i, Kind::Half, "bullet down to half its speed".into()) }
         let d = m.shots[k].dia.max(1.0); if let Some(i) = first(&|q| q.torn > 0.2 * std::f64::consts::PI * d * d / 4.0) { add(i, Kind::Tears, "back face tears open".into()) }
-        if m.standoff > 0.0 { if let Some(i) = first(&|q| q.bulge + q.travel.max(0.0) >= m.standoff) { add(i, Kind::Head, format!("back face reaches the head, {} mm", m.standoff)) } }
+        if m.head.is_some() { let (d0, h0) = (r[0].dent, r[0].hole); if let Some(i) = first(&|q| q.dent > d0 + 0.3) { add(i, Kind::Head, "the head is touched".into()) } if let Some(i) = first(&|q| q.deep > r[0].deep || q.hole > h0 + 0.1 * std::f64::consts::PI * d * d / 4.0) { add(i, Kind::Skin, "the skin breaks".into()) } }
+        else if m.standoff > 0.0 { if let Some(i) = first(&|q| q.bulge + q.travel.max(0.0) >= m.standoff) { add(i, Kind::Head, format!("back face reaches the head, {} mm", m.standoff)) } }
         let Some(s) = m.result.as_ref().and_then(|x| x.shots.get(k)) else { continue };
         if s.verdict != "perforated" { let i = (0..r.len()).max_by(|&a, &b| r[a].bulge.total_cmp(&r[b].bulge).then(b.cmp(&a))).unwrap(); if r[i].bulge > b0 + 0.5 { add(i, Kind::Peak, format!("largest bulge, {:.1} mm", r[i].bulge)) } }
         let e = if s.end > 0.0 { r.iter().position(|q| q.t >= s.end - 1e-3) } else { None }.unwrap_or(r.len() - 1);

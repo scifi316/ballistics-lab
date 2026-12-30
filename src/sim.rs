@@ -19,11 +19,14 @@ impl Lattice {
 }
 /// one armour layer on the current lattice
 #[derive(Clone)]
-pub struct Slab { pub start: usize, pub n: usize, pub nz: usize, pub z0: f64, pub z1: f64, pub mat: String, pub m: usize, /// first particle of each column, -1 = no material
+pub struct Slab { pub n: usize, pub nz: usize, /// middle and height of each particle plane
+    pub zs: Vec<(f64, f64)>, pub z0: f64, pub z1: f64, pub mat: String, pub m: usize, /// first particle of each column, -1 = no material
     pub lat: Vec<i32>, pub cols: Vec<(u32, u32)>, pub tid: Vec<i32>, pub fld: Vec<u8> }
 
 pub struct Setup {
-    pub cfg: Config, pub order: Vec<(char, String)>, pub mats: Vec<Material>, pub shots: Vec<Fired>, pub layers: Vec<Layer>, pub sheet: Sheet, pub half: (f64, f64), pub symx: bool, pub symy: bool, pub ox: f64, pub oy: f64, pub front: f64, pub back: f64, pub thick: f64,
+    pub cfg: Config, pub order: Vec<(char, String)>, pub mats: Vec<Material>, pub shots: Vec<Fired>, pub layers: Vec<Layer>, pub sheet: Sheet, pub half: (f64, f64), pub symx: bool, pub symy: bool, pub ox: f64, pub oy: f64, pub front: f64, pub back: f64, pub thick: f64, /// how far behind the armour the bulge can be followed
+    pub deep: f64, /// front of the head and the part of the sheet it covers: x from, to, y from, to
+    pub head: Option<(f64, [f64; 4])>,
     pub kz: Vec<f64>, /// knots of each stage
     pub knots: Vec<(Vec<f64>, Vec<f64>)>, /// stage in which each shot is fired
     pub stage_of: Vec<usize>, pub ext: [f64; 3], pub h: f64, pub base: Vec<usize>, pub grp: Vec<i32>, pub dt: f64,
@@ -45,34 +48,44 @@ impl Setup {
             let dir = |q: f64| [q.sin() * ph.cos(), q.sin() * ph.sin(), q.cos()];
             shots.push(Fired { l, r: b.d / 2.0, d: dir(th), a: dir(th + yw), x: s.x, y: s.y, v: s.v.unwrap() * 1e-3, delay: s.delay, ang: th, b, start: 0, n: 0, mass: vec![], off: vec![] });
         }
-        for l in &layers { add('a', &l.mat)? }
+        for l in &layers { add('a', &l.mat)? } if let Some(h) = &cfg.head { add('h', &h.skin_mat)?; add('h', &h.flesh_mat)? }
         // mirror planes, where the whole set-up allows them
         let square = layers.iter().all(|l| l.tiled().is_none_or(|t| t.dx == 0.0 && t.dy == 0.0 && t.pattern != "brick"));
         let flat = |i: usize| shots.iter().all(|s| [s.x, s.y][i].abs() < 1e-6 && s.d[i].abs() < 1e-6 && s.a[i].abs() < 1e-6); let (symx, symy) = (square && !cfg.nosym && flat(0), square && !cfg.nosym && flat(1));
         // fine cells around each impact, the way in, and the way out
-        let thick: f64 = layers.iter().map(|l| l.t + l.gap).sum(); let mut zmin = 0f64; let mut fine: Vec<[(f64, f64); 2]> = vec![];
+        let thick: f64 = layers.iter().map(|l| l.t + l.gap).sum(); let far = cfg.head.as_ref().map_or(0.0, |h| cfg.standoff + h.depth); let mut zmin = 0f64; let mut fine: Vec<[(f64, f64); 2]> = vec![];
         for s in &shots {
             let e = |i: usize| (1.0 - s.a[i] * s.a[i]).max(0.0).sqrt() * s.r + s.a[i].abs() * s.l / 2.0; let room = 2.0 * e(2) + dx; zmin = zmin.max(room); let r = cfg.fine.unwrap_or((2.4 * s.b.d).max(20.0));
-            let f = |c: f64, i: usize| { let t = s.d[i] / s.d[2]; let p = c - t * room; let q = c + t * (thick + 10.0).min(25.0); ((c - r).min(p - e(i) - 2.0).min(q - r * 0.6), (c + r).max(p + e(i) + 2.0).max(q + r * 0.6)) };
+            let f = |c: f64, i: usize| { let t = s.d[i] / s.d[2]; let p = c - t * room; let q = c + t * (thick + 10.0).min(25.0).max(if far > 0.0 { (thick + far).min(60.0) } else { 0.0 }); ((c - r).min(p - e(i) - 2.0).min(q - r * 0.6), (c + r).max(p + e(i) + 2.0).max(q + r * 0.6)) };
             fine.push([f(s.x, 0), f(s.y, 1)]);
         }
         // a new stage starts with every shot that waits for the panel to settle; only the shots of a stage get fine cells
         let mut stage_of = vec![0; shots.len()]; for i in 1..shots.len() { stage_of[i] = stage_of[i - 1] + (cfg.staged && shots[i].delay.is_none() && !(symx || symy)) as usize }
+        // the head reaches 50 mm beyond the bullets' paths, but not past the sheet
+        let cover = cfg.head.as_ref().map(|_| { let f = |i: usize| shots.iter().flat_map(|s| { let (c, t) = ([s.x, s.y][i], s.d[i] / s.d[2]); [c + t * (thick + cfg.standoff), c + t * (thick + far)] }).fold((f64::MAX, f64::MIN), |a, v| (a.0.min(v), a.1.max(v))); let (x, y) = (f(0), f(1)); [x.0 - 50.0, x.1 + 50.0, y.0 - 50.0, y.1 + 50.0] });
         let ext = |i: usize, sym: bool, a: f64| (fine.iter().map(|f| f[i].0).fold(-a, f64::min) * (!sym as u8 as f64), fine.iter().map(|f| f[i].1).fold(a, f64::max)); let (ax, ay) = (ext(0, symx, half.0), ext(1, symy, half.1));
         let mut knots: Vec<(Vec<f64>, Vec<f64>)> = (0..=*stage_of.last().unwrap()).map(|q| { let f = |i: usize| -> Vec<(f64, f64)> { fine.iter().zip(&stage_of).filter(|x| *x.1 == q).map(|x| x.0[i]).collect() }; (sheet::axis(ax.0, ax.1, &f(0), dx, symx), sheet::axis(ay.0, ay.1, &f(1), dx, symy)) }).collect();
         let (ox, oy) = knots.iter().fold((f64::MIN, f64::MIN), |o, k| (o.0.max(-k.0[0]), o.1.max(-k.1[0]))); for k in &mut knots { k.0.iter_mut().for_each(|x| *x += ox); k.1.iter_mut().for_each(|y| *y += oy) }
         let front = 5.0 * dx + zmin + 4.0; // room behind for a bullet that goes through, so that it stays in the picture
-        let room = cfg.behind.max((shots.iter().map(|s| s.v).fold(0.0, f64::max) * cfg.least * 0.8).min(150.0)); let nz = ((front + thick + room + 5.0 * dx) / dx / 4.0).ceil() as usize * 4; let kz: Vec<f64> = (0..=nz).map(|i| i as f64 * dx).collect();
+        let room = cfg.behind.max((shots.iter().map(|s| s.v).fold(0.0, f64::max) * cfg.least * 0.8).min(150.0)).max(if far > 0.0 { far + 15.0 } else { 0.0 }); let end = front + thick + room + 5.0 * dx; let nz = (end / dx / 4.0).ceil() as usize * 4; let mut kz: Vec<f64> = (0..=nz).map(|i| i as f64 * dx).collect();
+        if let Some(h) = &cfg.head { // cells get up to twice as deep below the skin: flesh is soft and there is a lot of it
+            let fine = front + thick + cfg.standoff + h.skin; kz.truncate((fine / dx).ceil() as usize + 1); let mut w = dx; while *kz.last().unwrap() < end || (kz.len() - 1) % 4 != 0 { w = (w * 1.08).min(2.0 * dx); kz.push(kz.last().unwrap() + w) } } let nz = kz.len() - 1; let deep = cfg.behind.max(far);
         // layer groups repeat every three layers; tiles of one layer get separate fields by colour
         let ng = layers.len().min(3); let mut c = vec![1; ng]; for (i, l) in layers.iter().enumerate() { c[i % 3] = c[i % 3].max(sheet::colours(l.tiled())) }
-        let mut base = vec![]; let mut grp = vec![0]; for (g, &n) in c.iter().enumerate() { base.push(grp.len()); grp.extend(vec![g as i32 + 1; n]) }
+        let mut base = vec![]; let mut grp = vec![0]; for (g, &n) in c.iter().enumerate() { base.push(grp.len()); grp.extend(vec![g as i32 + 1; n]) } if cfg.head.is_some() { grp.push(4) }
         let ss = mats.iter().map(Material::sound_speed).fold(0.0, f64::max) + 1.5 * shots.iter().map(|s| s.v).fold(0.0, f64::max); // shocks run faster than sound
         let last = |f: fn(&(Vec<f64>, Vec<f64>)) -> &Vec<f64>| knots.iter().map(|k| *f(k).last().unwrap()).fold(0.0, f64::max); let ext = [last(|k| &k.0), last(|k| &k.1), kz[nz]]; let dt = cfg.cfl.unwrap_or(CFL) * dx / ss;
-        Ok(Setup { cfg, order, mats, shots, layers, sheet, half, symx, symy, ox, oy, front, back: front + thick, thick, kz, knots, stage_of, ext, h, base, grp, dt })
+        let head = cover.map(|c| (front + thick + cfg.standoff, c)); Ok(Setup { deep, head, cfg, order, mats, shots, layers, sheet, half, symx, symy, ox, oy, front, back: front + thick, thick, kz, knots, stage_of, ext, h, base, grp, dt })
     }
     pub fn sym(&self) -> f64 { (1 + self.symx as u8) as f64 * (1 + self.symy as u8) as f64 }
     fn lattice0(&self) -> Lattice { let (a, b) = self.half; let k = &self.knots[0]; Lattice::new(&sheet::lattice(&k.0, self.ox - if self.symx { 0.0 } else { a }, self.ox + a), &sheet::lattice(&k.1, self.oy - if self.symy { 0.0 } else { b }, self.oy + b), self.ox, self.oy) }
     fn planes(&self, l: &Layer) -> usize { ((l.t / self.h).round() as usize).max(2) }
+    fn at_head(&self, x: f64, y: f64) -> bool { self.head.is_some_and(|(_, c)| x > c[0] && x < c[1] && y > c[2] && y < c[3] && self.sheet.sdf(x, y) <= 0.0) }
+    /// particle planes of the skin and of the flesh
+    fn head_planes(&self) -> Vec<(String, f64, f64, Vec<(f64, f64)>)> {
+        let (Some(h), Some((z, _))) = (&self.cfg.head, self.head) else { return vec![] };
+        [(&h.skin_mat, z, z + h.skin), (&h.flesh_mat, z + h.skin, z + h.depth)].into_iter().map(|(m, a, b)| { let e = sheet::lattice(&self.kz, a, b); let e = if e.len() < 3 { vec![a, (a + b) / 2.0, b] } else { e }; (m.clone(), a, b, e.windows(2).map(|w| ((w[0] + w[1]) / 2.0, w[1] - w[0])).collect()) }).collect()
+    }
     /// how many pieces each box splits into to match the cells of a stage
     fn split(&self, l: &Lattice, stage: usize) -> (Vec<usize>, Vec<usize>) {
         let f = |g: &[f64], w: &[f64], k: &[f64], o: f64| g.iter().zip(w).map(|(&g, &w)| { let i = (k.partition_point(|&v| v <= g + o) - 1).min(k.len() - 2); ((w / (k[i + 1] - k[i]) * 2.0).round() as usize).clamp(1, 8) }).collect();
@@ -83,12 +96,12 @@ impl Setup {
     }
     /// particles in each stage, grid cells, expected seconds
     pub fn plan(&self) -> Plan {
-        let mut lat = self.lattice0(); let (mut parts, mut secs) = (vec![], 2.0);
+        let mut lat = self.lattice0(); let (mut parts, mut secs) = (vec![], 2.0); let nh: usize = self.head_planes().iter().map(|p| p.3.len()).sum(); let last = *self.stage_of.last().unwrap();
         for q in 0..self.knots.len() {
             if q > 0 { lat = Self::refine(&lat, &self.split(&lat, q)) }
-            let n: usize = (0..lat.gx.len()).into_par_iter().map(|i| { let mut n = 0; for j in 0..lat.gy.len() { if self.sheet.sdf(lat.gx[i], lat.gy[j]) <= 0.0 { for l in &self.layers { if sheet::tile_at(l.tiled(), lat.gx[i], lat.gy[j]).0 <= 1e-9 { n += self.planes(l) } } } } n }).sum();
+            let n: usize = (0..lat.gx.len()).into_par_iter().map(|i| { let mut n = 0; for j in 0..lat.gy.len() { if self.sheet.sdf(lat.gx[i], lat.gy[j]) <= 0.0 { for l in &self.layers { if sheet::tile_at(l.tiled(), lat.gx[i], lat.gy[j]).0 <= 1e-9 { n += self.planes(l) } } if self.at_head(lat.gx[i], lat.gy[j]) { n += nh } } } n }).sum();
             let us = self.cfg.tmax.min(240.0); let k = self.stage_of.iter().filter(|s| **s == q).count() as f64; let autos = (0..self.shots.len()).filter(|&i| self.stage_of[i] == q && i > 0 && self.shots[i].delay.is_none()).count() as f64;
-            let span = if k > 1.0 && autos > 0.0 { us * k } else { us } + 24.0 * autos; secs += span / self.dt * (n as f64 * NS + 1.6e-4) + n as f64 * 1e-6; parts.push(n);
+            let span = if k > 1.0 && autos > 0.0 { us * k } else { us } + 24.0 * autos; let span = match self.cfg.run { Some(t) if q == last => span - us + t, _ => span }; secs += span / self.dt * (n as f64 * NS + 1.6e-4) + n as f64 * 1e-6; parts.push(n);
         }
         let k = &self.knots[0]; Plan { cells: k.0.len() * k.1.len() * self.kz.len() * self.grp.len(), bytes: *parts.iter().max().unwrap() as f64 * 225.0 + 6e8, particles: parts, seconds: secs, minlayer: self.layers.iter().map(|l| l.t).fold(f64::MAX, f64::min) / self.cfg.dx }
     }
@@ -97,7 +110,12 @@ const NS: f64 = 1.3e-9;
 #[derive(Clone, Debug, Default)] pub struct Plan { pub particles: Vec<usize>, pub cells: usize, pub bytes: f64, pub seconds: f64, pub minlayer: f64 }
 
 pub struct Sim { pub s: Setup, pub gpu: Gpu, pub n: usize, /// bullet particles come first
-    pub nb: usize, pub lat: Lattice, pub slabs: Vec<Slab>, pub stage: usize, pub t: f64, pub dt: f64, pub steps: u64, pub blocks: usize, left: i32, calls: u32, bond: (Vec<i32>, Vec<f32>, Vec<i32>), pub armour_mass: f64, pub time: Option<[f64; 12]> }
+    pub nb: usize, pub lat: Lattice, /// armour layers from front to back, then skin and flesh of the head
+    pub slabs: Vec<Slab>, /// number of armour layers
+    pub na: usize, pub stage: usize, pub t: f64, pub dt: f64, pub steps: u64, pub blocks: usize, left: i32, calls: u32, bond: (Vec<i32>, Vec<f32>, Vec<i32>), pub armour_mass: f64, pub time: Option<[f64; 12]> }
+
+/// see `Sim::geometry`
+struct Geo { sp: (Vec<usize>, Vec<usize>), new: Lattice, px: Vec<usize>, py: Vec<usize>, from: Vec<u32>, slabs: Vec<Slab> }
 
 fn info(mat: usize, fld: usize, flags: u32) -> f32 { f32::from_bits(mat as u32 | (fld as u32) << 8 | flags) }
 
@@ -120,7 +138,7 @@ impl Sim {
         let fix = s.sheet.area() / sym / sum; // exact sheet weight on a stepped outline
         let mut z = s.front; let mut slabs: Vec<Slab> = vec![]; let mut bond = (vec![], vec![], vec![]); let mut armour_mass = 0.0;
         for (i, l) in s.layers.iter().enumerate() {
-            z += l.gap; let nz = s.planes(l); let hz = l.t / nz as f64; let m = role(&l.mat, 'a'); let start = c[0].len(); let (mut la, mut tid, mut fld, mut cols) = (vec![-1; a * b], vec![0; a * b], vec![0u8; a * b], vec![]); let rho = s.mats[m].get("rho");
+            z += l.gap; let nz = s.planes(l); let hz = l.t / nz as f64; let zs = (0..nz).map(|k| (z + (k as f64 + 0.5) * hz, hz)).collect(); let m = role(&l.mat, 'a'); let start = c[0].len(); let (mut la, mut tid, mut fld, mut cols) = (vec![-1; a * b], vec![0; a * b], vec![0u8; a * b], vec![]); let rho = s.mats[m].get("rho");
             for ci in 0..a { for cj in 0..b {
                 let q = lat.at(ci, cj); let (d, co, id) = sheet::tile_at(l.tiled(), lat.gx[ci], lat.gy[cj]); if !inside[q] || d > 1e-9 { continue }
                 la[q] = c[0].len() as i32; tid[q] = id; fld[q] = (s.base[i % 3] + co) as u8; cols.push((ci as u32, cj as u32)); let v = lat.wx[ci] * lat.wy[cj] * fix * hz; armour_mass += v * rho * nz as f64;
@@ -128,12 +146,19 @@ impl Sim {
             } }
             if cols.is_empty() { bail!("A tile pattern leaves no material") }
             if i > 0 && l.bond > 0.0 && l.gap == 0.0 { let (p, q) = (1 + (i - 1) % 3, 1 + i % 3); let pair = match (p.min(q), p.max(q)) { (1, 2) => 0, (2, 3) => 1, _ => 2 }; for &(x, y) in &cols { for k in 0..2 { bond.0.push(la[lat.at(x as usize, y as usize)] + k); bond.1.push(l.bond as f32 * 1e-3); bond.2.push(pair) } } }
-            slabs.push(Slab { start, n: c[0].len() - start, nz, z0: z, z1: z + l.t, mat: l.mat.clone(), m, lat: la, cols, tid, fld }); z += l.t;
+            slabs.push(Slab { n: c[0].len() - start, nz, zs, z0: z, z1: z + l.t, mat: l.mat.clone(), m, lat: la, cols, tid, fld }); z += l.t;
+        }
+        let na = slabs.len(); let hf = s.grp.len() - 1; // skin and flesh share a velocity field, so they stay together
+        for (mat, z0, z1, zs) in s.head_planes() {
+            let start = c[0].len(); let m = role(&mat, 'h'); let mut q = Slab { n: 0, nz: zs.len(), zs, z0, z1, mat, m, lat: vec![-1; a * b], cols: vec![], tid: vec![0; a * b], fld: vec![0; a * b] };
+            for ci in 0..a { for cj in 0..b { if !s.at_head(lat.gx[ci], lat.gy[cj]) { continue } let k = lat.at(ci, cj); q.lat[k] = c[0].len() as i32; q.fld[k] = hf as u8; q.cols.push((ci as u32, cj as u32));
+                for (zc, hz) in &q.zs { c[0].push((lat.gx[ci] + s.ox) as f32); c[1].push((lat.gy[cj] + s.oy) as f32); c[2].push(*zc as f32); c[col::VOL].push((lat.wx[ci] * lat.wy[cj] * hz) as f32); c[col::INFO].push(info(m, hf, 0)); c[col::WMAX].push(1e9) } } }
+            q.n = c[0].len() - start; slabs.push(q);
         }
         let n = c[0].len(); if n > i32::MAX as usize / 4 { bail!("Too many particles") }
         for k in [col::J, col::B0, col::B0 + 1, col::B0 + 2, col::A10, col::A20 + 1] { c[k] = vec![1.0; n] } c[col::T] = vec![293.0; n]; for i in 0..3 { c[col::VX + i].resize(n, 0.0) }
         c[col::AUX] = c[col::INFO].iter().map(|q| (s.mats[(q.to_bits() & 255) as usize].kind() == "foam") as u8 as f32).collect(); c[col::PID] = (0..n).map(|i| f32::from_bits(i as u32)).collect();
-        let gpu = Gpu::new(); let dt = s.dt; let mut o = Sim { s, gpu, n, nb, lat, slabs, stage: 0, t: 0.0, dt, steps: 0, blocks: 0, left: 0, calls: 0, bond, armour_mass, time: None };
+        let gpu = Gpu::new(); let dt = s.dt; let mut o = Sim { s, gpu, n, nb, lat, slabs, na, stage: 0, t: 0.0, dt, steps: 0, blocks: 0, left: 0, calls: 0, bond, armour_mass, time: None };
         o.gpu.mats(&o.s.mats.iter().map(Mat::new).collect::<Vec<_>>())?; o.send_grid()?; o.upload(&c)?; Ok(o)
     }
     fn upload(&mut self, c: &[Vec<f32>]) -> Result<()> { self.gpu.particles(self.n, c, self.dt)?; self.gpu.bonds(&self.bond.0, &self.bond.1, &self.bond.2) }
@@ -142,9 +167,11 @@ impl Sim {
         let s = &self.s; let (kx, ky) = &s.knots[self.stage]; let rim = (s.half.0.min(s.half.1) * 0.1).min(5.0); let mid = |k: &Vec<f64>, o: f64| k.windows(2).map(|w| (w[0] + w[1]) / 2.0 - o).collect::<Vec<_>>(); let (px, py) = (mid(kx, s.ox), mid(ky, s.oy));
         let mask = px.iter().flat_map(|&x| py.iter().map(move |&y| (s.sheet.sdf(x, y) > -rim) as i32)).collect();
         let mut fr = vec![(0.0, 0.0); s.grp.len()]; for q in &s.shots { fr[0].0 += q.mass.iter().sum::<f64>(); let v = q.b.volumes(q.l); fr[0].1 += (v[1] + v[2] + v[3]) / s.sym() }
-        for (i, l) in self.slabs.iter().enumerate() { let rho = s.mats[l.m].get("rho"); for &(x, y) in &l.cols { let f = l.fld[self.lat.at(x as usize, y as usize)] as usize; let v = self.lat.wx[x as usize] * self.lat.wy[y as usize] * s.layers[i].t; fr[f].0 += v * rho; fr[f].1 += v } }
+        // Flesh flows around a bullet. Touching late keeps it from being pushed aside a cell too early, which would add drag.
+        let mut fill = vec![0.75f32; s.grp.len()]; for l in &self.slabs { if let Some(v) = s.mats[l.m].opt("fill") { for &(x, y) in &l.cols { let f = l.fld[self.lat.at(x as usize, y as usize)] as usize; fill[f] = fill[f].max(v as f32) } } }
+        for l in &self.slabs { let rho = s.mats[l.m].get("rho"); for &(x, y) in &l.cols { let f = l.fld[self.lat.at(x as usize, y as usize)] as usize; let v = self.lat.wx[x as usize] * self.lat.wy[y as usize] * (l.z1 - l.z0); fr[f].0 += v * rho; fr[f].1 += v } }
         self.gpu.grid(&Grid { k: [kx.clone(), ky.clone(), s.kz.clone()], nf: s.grp.len(), dx: s.cfg.dx, sx: if s.symx { 5 } else { -1 }, sy: if s.symy { 5 } else { -1 }, mu: s.cfg.friction, clamp: match s.cfg.edge.as_str() { "free" => 0, "clamped" => 1, _ => 2 },
-            cz1: s.back + 2.0 * s.cfg.dx, mask, grp: s.grp.clone(), frho: fr.iter().map(|f| if f.0 > 0.0 { (f.0 / f.1) as f32 } else { 1.0 }).collect() })
+            cz1: s.back + 2.0 * s.cfg.dx, hf: if s.head.is_some() { s.grp.len() as i32 - 1 } else { 0 }, mask, grp: s.grp.clone(), frho: fr.iter().map(|f| if f.0 > 0.0 { (f.0 / f.1) as f32 } else { 1.0 }).collect(), fill })
     }
     pub fn fire(&mut self, k: usize) -> Result<()> { let q = &self.s.shots[k]; self.gpu.fire(q.start, q.start + q.n)?; self.left = 0; self.calls = 0; Ok(()) }
     /// damp the panel to rest, as it would be when a follow-up shot arrives
@@ -165,17 +192,30 @@ impl Sim {
         }
         Ok(())
     }
-    /// Move on to a stage: put fine cells around its shots and split the coarse particles there. The panel must be at rest.
-    pub fn refine(&mut self, stage: usize) -> Result<()> {
-        if stage == self.stage { return Ok(()) }
-        let sp = self.s.split(&self.lat, stage); let old = std::mem::take(&mut self.lat); let new = Setup::refine(&old, &sp); self.stage = stage;
-        let par = |n: &[usize]| n.iter().enumerate().flat_map(|(i, &k)| std::iter::repeat_n(i, k)).collect::<Vec<_>>(); let (px, py) = (par(&sp.0), par(&sp.1)); let nb = self.nb;
-        let mut from: Vec<u32> = (0..nb as u32).collect(); let mut slabs = vec![]; // which old particle each new one comes from
+    /// The lattice and layers of the next stage, how the columns split, and which old particle each new one comes from.
+    fn geometry(&self, stage: usize) -> Geo {
+        let old = &self.lat; let sp = self.s.split(old, stage); let new = Setup::refine(old, &sp); let par = |n: &[usize]| n.iter().enumerate().flat_map(|(i, &k)| std::iter::repeat_n(i, k)).collect::<Vec<_>>(); let (px, py) = (par(&sp.0), par(&sp.1));
+        let mut from: Vec<u32> = (0..self.nb as u32).collect(); let mut slabs = vec![];
         for l in &self.slabs {
-            let start = from.len(); let mut q = Slab { start, n: 0, lat: vec![-1; new.len()], cols: vec![], tid: vec![0; new.len()], fld: vec![0; new.len()], ..l.clone() };
+            let start = from.len(); let mut q = Slab { n: 0, lat: vec![-1; new.len()], cols: vec![], tid: vec![0; new.len()], fld: vec![0; new.len()], ..l.clone() };
             for i in 0..new.gx.len() { for j in 0..new.gy.len() { let o = old.at(px[i], py[j]); if l.lat[o] < 0 { continue } let k = new.at(i, j); q.lat[k] = from.len() as i32; q.tid[k] = l.tid[o]; q.fld[k] = l.fld[o]; q.cols.push((i as u32, j as u32)); from.extend(l.lat[o] as u32..(l.lat[o] as usize + l.nz) as u32) } }
             q.n = from.len() - start; slabs.push(q);
         }
+        Geo { sp, new, px, py, from, slabs }
+    }
+    /// what has to be stored to go on later: every column that is not worked out again, and the glue
+    pub fn columns() -> impl Iterator<Item = usize> { (0..col::N).filter(|k| !(col::S0..col::WMAX).contains(k) && *k != col::PID && *k != col::CELL) }
+    pub fn glue(&self) -> Result<(Vec<i32>, Vec<f32>, Vec<i32>)> { Ok((self.bond.0.clone(), if self.bond.0.is_empty() { vec![] } else { self.gpu.bond_strength(self.bond.0.len())? }, self.bond.2.clone())) }
+    /// Carry on from stored columns. Only right after `new`.
+    pub fn restore(&mut self, stage: usize, t: f64, steps: u64, mut c: Vec<Vec<f32>>, bond: (Vec<i32>, Vec<f32>, Vec<i32>)) -> Result<()> {
+        for q in 1..=stage { let g = self.geometry(q); self.n = g.from.len(); self.lat = g.new; self.slabs = g.slabs; self.stage = q }
+        if Self::columns().any(|k| c[k].len() != self.n) { bail!("The saved state does not fit these settings") } c[col::PID] = (0..self.n).map(|i| f32::from_bits(i as u32)).collect();
+        self.bond = bond; self.t = t; self.steps = steps; self.left = 0; self.calls = 0; self.send_grid()?; self.upload(&c)
+    }
+    /// Move on to a stage: put fine cells around its shots and split the coarse particles there. The panel must be at rest.
+    pub fn refine(&mut self, stage: usize) -> Result<()> {
+        if stage == self.stage { return Ok(()) }
+        let Geo { sp, new, px, py, from, slabs } = self.geometry(stage); let old = std::mem::take(&mut self.lat); self.stage = stage; let nb = self.nb;
         let n = from.len(); let take = |c: usize| self.gpu.take(c, None, self.n); let pos = [take(0)?, take(1)?, take(2)?]; let inf = take(col::INFO)?;
         // children sit on the bent surface: their offset follows the slope between the neighbouring columns
         let mut xyz: Vec<[f32; 3]> = from.par_iter().map(|&i| { let i = i as usize; [pos[0][i], pos[1][i], pos[2][i]] }).collect(); let mut share = vec![1f32; n]; let mut wmax = vec![0f32; n]; let w0 = take(col::WMAX)?; wmax[..nb].copy_from_slice(&w0[..nb]);

@@ -93,16 +93,24 @@ Setting tips:
 
 - **Number boxes**: click to type or drag sideways. Nothing changes until you press Enter or click elsewhere, Esc takes it back, and a number out of range turns red and shows the limits. Lengths also take inches, such as `1/8 in`.
 - **Gap to head** draws a line behind the armor; the result says if the bulge reaches it.
+- **Put a head there** adds a block of skin and ballistic gelatin at that distance, 50 mm deep unless you change it. The result then says how far the skin is pushed in, if it breaks, and how deep the bullet goes. A run takes about 3 to 6 times as long with it. It is a simple stand-in without a skull and cannot tell how bad an injury would be.
 - **Space behind** is how far the bulge may grow. If the result says "Not settled", raise it and run again.
 - Every shot is followed for at least 150 µs, so you also see what happens after the outcome is clear.
+- **Run time**: normally a run ends when the outcome is clear. Choose **After a set time** to follow it for up to 10,000 µs.
 - **Longest time per shot**: if the bulge was still growing when time ran out, raise it. Metal needs 100 to 250 µs, large UHMWPE sheets 400 to 800.
 - **Find ballistic limit** fires at several speeds and closes in on where the bullet starts to go through.
 - Changing anything while you look at a finished run starts a new simulation based on it.
 - **Compare** lists all your runs side by side.
 
+## Pause and continue
+
+- **Pause** saves a running simulation and frees the graphics card. **Continue** goes on from there, also after a restart. If you close the app while it calculates, **Pause and close** does the same.
+- **Continue for** lets a finished run go on for as long as you choose, without starting over.
+- The saved state takes about 25 to 65 MB per million particles. States of finished runs are kept up to 15 GB in total, the newest first; **Clear** frees one by hand. Runs without a saved state cannot go on, but you can run them again with a longer time.
+
 ## Playing a run
 
-Events are marked on the timeline: fired, hit, back face starts to move, half speed, tears, reaches the head, largest bulge, outcome. Point at one to read it, click it to go there, or pick it from **Events**.
+Events are marked on the timeline: fired, hit, back face starts to move, half speed, tears, reaches the head, skin breaks, largest bulge, outcome. Point at one to read it, click it to go there, or pick it from **Events**.
 Scroll on the timeline to zoom, right-drag to move along it, double-click to see all of it, hold Shift while dragging for ten times finer control.
 
 | Key | Does |
@@ -114,6 +122,8 @@ Scroll on the timeline to zoom, right-drag to move along it, double-click to see
 | Home, End | start or end |
 
 In the 3D view, drag to turn, scroll to zoom and right-drag to move.
+
+**Background** changes what is behind the simulation: dark, black, gray, white, studio, three grids with a line every 10 mm, or your own color. Images and videos include it. In 3D, untick **Head** to see the back of the armor.
 
 **Custom view** shows two to four panes of the same moment. Pick a layout under **Panes**, then choose for each pane a section, 3D view, x-ray or graph, and its color. It starts with speed and damage. **Save video** records all panes in one file, and your layout is kept for next time.
 
@@ -206,6 +216,14 @@ Back-face bulge of UHMWPE (`check bulge zhu,arl9,arlb 0.8`):
 | 5.56 mm steel ball at 406 m/s, 254 mm panel | 3.3 mm | 3.3 mm | no |
 
 The ball test does not state its panel weight; the weight of the other panels in that report was assumed.
+
+Skin and gelatin (`check gel ball 180 0.4 1400 0.05` and `check gel skin 85,90,95,100 0.4 250 0.05`):
+
+| Test | Published | Simulated | Used for tuning |
+|---|---|---|---|
+| 4.5 mm steel ball at 180 m/s into 10 % gelatin | 85 ± 5 mm deep | 85 mm | strength yes, this speed no |
+| 1.1 g fragment, speed at which it breaks the skin | 98 m/s goat skin, 94 a human skin simulant | 90 to 95 m/s | yes, skin strength |
+
 Also checked (`check physics`): momentum is conserved to 0.001 %, the pressure wave in aluminum travels within 2 % of theory, bullet mass is exact.
 
 **What to trust less**
@@ -214,10 +232,11 @@ Also checked (`check physics`): momentum is conserved to 0.001 %, the pressure w
 - **UHMWPE hit by the .44 Magnum.** All bulge tests are 9 mm or smaller.
 - **Thin titanium.** Version 1.0 made Grade 5 titanium up to 39 % too weak. Since 1.1 it is checked at 6.35 and 14.2 mm, but not on thinner sheet, and finer grids still make it somewhat weaker. Runs calculated with 1.0 keep their old result; run them again.
 - **Carbide cores and armor-piercing bullets.** Weights, speeds and core weights are published, other dimensions are estimated. None of these bullets except the .30-06 M2 AP is compared with a test here.
-- Materials marked "unconfirmed" use constants quoted from memory; "estimate" means an engineering guess. That covers aramid, glass and carbon fiber, foam, gelatin, plastics, rubber, wood, bone and many of the alloys. In particular the untuned laminates look weak.
+- Materials marked "unconfirmed" use constants quoted from memory; "estimate" means an engineering guess. That covers aramid, glass and carbon fiber, foam, plastics, rubber, wood, bone and many of the alloys. In particular the untuned laminates look weak.
 - Layers thinner than two or three grid cells bend only approximately. Glue strength is approximate.
 - Close calls: speeds can be off by 20 to 25 %, and a shot near the limit can flip with the grid.
-- Room temperature, flat panels, no clay or head behind.
+- **The head.** Skin and gelatin are each tuned to one kind of test. There is no skull, the block is flat, and nothing says how a real head would react. Gelatin resists a bullet somewhat too much on coarse grids.
+- Room temperature, flat panels, no clay behind.
 
 Each material lists its source and whether it is published, scaled or an estimate (Materials, Edit).
 
@@ -229,7 +248,7 @@ UHMWPE 4.1 mm: [Bian et al. 2024](https://pmc.ncbi.nlm.nih.gov/articles/PMC11548
 
 ## Files
 
-`cuda/solver.cu` physics · `src/sim.rs` geometry, grid, stages · `src/record.rs` shot tracking, outcome, recording · `src/model.rs` settings and bullets · `src/sheet.rs` outlines, tiles, graded grid ·
+`cuda/solver.cu` physics · `src/sim.rs` geometry, grid, stages · `src/record.rs` shot tracking, outcome, recording · `src/state.rs` saved states for going on later · `src/model.rs` settings and bullets · `src/sheet.rs` outlines, tiles, graded grid ·
 `src/app.rs`, `view.rs`, `pick.rs`, `number.rs`, `draw.rs`, `scene.rs`, `timeline.rs`, `player.rs`, `export.rs` the window · `src/usage.rs` CPU, GPU and memory use · `src/store.rs` runs and queue · `src/checks.rs` the checks above · `assets` material and bullet library.
 
 ## Credits

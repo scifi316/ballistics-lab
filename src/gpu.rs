@@ -5,7 +5,7 @@ use std::ffi::{c_char, c_int, c_void, CStr};
 pub mod col {
     pub const X: usize = 0; pub const J: usize = 3; pub const VX: usize = 4; pub const VOL: usize = 7; pub const B0: usize = 17; pub const A10: usize = 23; pub const A20: usize = 26; pub const T: usize = 31;
     pub const AUX: usize = 33; pub const W: usize = 34; pub const WMAX: usize = 45; pub const INFO: usize = 46; pub const PID: usize = 47; pub const CELL: usize = 48; pub const N: usize = 49;
-    pub const DEAD: u32 = 1 << 16; pub const WAIT: u32 = 1 << 17;
+    pub const DEAD: u32 = 1 << 16; pub const WAIT: u32 = 1 << 17; pub const FAIL: u32 = 1 << 18; pub const S0: usize = 39;
 }
 
 #[repr(C)] #[derive(Clone, Copy, Default, Debug)]
@@ -25,8 +25,8 @@ impl Mat {
     }
 }
 #[repr(C)]
-struct GridIn { nx: c_int, ny: c_int, nz: c_int, nf: c_int, dx: f32, inv: f32, sx: c_int, sy: c_int, mu: f32, clamp: c_int, cz1: f32, k: [*const f32; 3], lut: [*const i32; 3], nlut: [c_int; 3], mask: *const i32, grp: *const i32, frho: *const f32 }
-pub struct Grid { pub k: [Vec<f64>; 3], pub nf: usize, pub dx: f64, pub sx: i32, pub sy: i32, pub mu: f64, pub clamp: i32, pub cz1: f64, pub mask: Vec<i32>, pub grp: Vec<i32>, pub frho: Vec<f32> }
+struct GridIn { nx: c_int, ny: c_int, nz: c_int, nf: c_int, dx: f32, inv: f32, sx: c_int, sy: c_int, mu: f32, clamp: c_int, cz1: f32, hf: c_int, k: [*const f32; 3], lut: [*const i32; 3], nlut: [c_int; 3], mask: *const i32, grp: *const i32, frho: *const f32, fill: *const f32 }
+pub struct Grid { pub k: [Vec<f64>; 3], pub nf: usize, pub dx: f64, pub sx: i32, pub sy: i32, pub mu: f64, pub clamp: i32, pub cz1: f64, pub hf: i32, pub mask: Vec<i32>, pub grp: Vec<i32>, pub frho: Vec<f32>, pub fill: Vec<f32> }
 #[repr(C)] pub struct Pack { pub ext: [f32; 3], pub vtop: f32 }
 
 extern "C" {
@@ -77,8 +77,8 @@ impl Gpu {
     pub fn grid(&self, g: &Grid) -> Result<()> {
         let inv = 1.0 / (0.98 * g.dx); let k: Vec<Vec<f32>> = g.k.iter().map(|k| k.iter().map(|&x| x as f32).collect()).collect();
         let lut: Vec<Vec<i32>> = g.k.iter().map(|k| (0..(k[k.len() - 1] * inv) as usize + 3).map(|i| (k.partition_point(|&v| v <= i as f64 / inv) as i32 - 1).clamp(0, k.len() as i32 - 2)).collect()).collect();
-        let a = GridIn { nx: k[0].len() as i32 - 1, ny: k[1].len() as i32 - 1, nz: k[2].len() as i32 - 1, nf: g.nf as i32, dx: g.dx as f32, inv: inv as f32, sx: g.sx, sy: g.sy, mu: g.mu as f32, clamp: g.clamp, cz1: g.cz1 as f32,
-            k: [k[0].as_ptr(), k[1].as_ptr(), k[2].as_ptr()], lut: [lut[0].as_ptr(), lut[1].as_ptr(), lut[2].as_ptr()], nlut: [lut[0].len() as i32, lut[1].len() as i32, lut[2].len() as i32], mask: g.mask.as_ptr(), grp: g.grp.as_ptr(), frho: g.frho.as_ptr() };
+        let a = GridIn { nx: k[0].len() as i32 - 1, ny: k[1].len() as i32 - 1, nz: k[2].len() as i32 - 1, nf: g.nf as i32, dx: g.dx as f32, inv: inv as f32, sx: g.sx, sy: g.sy, mu: g.mu as f32, clamp: g.clamp, cz1: g.cz1 as f32, hf: g.hf,
+            k: [k[0].as_ptr(), k[1].as_ptr(), k[2].as_ptr()], lut: [lut[0].as_ptr(), lut[1].as_ptr(), lut[2].as_ptr()], nlut: [lut[0].len() as i32, lut[1].len() as i32, lut[2].len() as i32], mask: g.mask.as_ptr(), grp: g.grp.as_ptr(), frho: g.frho.as_ptr(), fill: g.fill.as_ptr() };
         unsafe { ok(bl_grid(self.0, &a)) }
     }
     pub fn bonds(&self, i: &[i32], s: &[f32], p: &[i32]) -> Result<()> { unsafe { ok(bl_bonds(self.0, i.len() as _, i.as_ptr(), s.as_ptr(), p.as_ptr())) } }
@@ -91,8 +91,8 @@ impl Gpu {
     pub fn stage(&self, k: usize, full: bool) -> Result<()> { unsafe { ok(bl_stage(self.0, k as _, full as _)) } }
     pub fn fire(&self, a: usize, b: usize) -> Result<()> { unsafe { ok(bl_fire(self.0, a as _, b as _)) } }
     pub fn settle(&self, a: f64, b: f64) -> Result<()> { unsafe { ok(bl_settle(self.0, a as f32, b as f32)) } }
-    /// kinetic energy of bullets and armour, then work used up in each
-    pub fn sums(&self) -> Result<[f64; 4]> { let mut o = [0.0; 4]; unsafe { ok(bl_sums(self.0, o.as_mut_ptr()))? } Ok(o) }
+    /// kinetic energy of bullets, armour and head, then work used up in each
+    pub fn sums(&self) -> Result<[f64; 6]> { let mut o = [0.0; 6]; unsafe { ok(bl_sums(self.0, o.as_mut_ptr()))? } Ok(o) }
     pub fn take(&self, c: usize, ids: Option<&[i32]>, n: usize) -> Result<Vec<f32>> { let mut v = vec![0f32; n]; unsafe { ok(bl_take(self.0, c as _, ids.map_or(std::ptr::null(), |i| i.as_ptr()), n as _, v.as_mut_ptr()))? } Ok(v) }
     pub fn record(&self, ids: &[i32], images: usize) -> Result<()> { unsafe { ok(bl_record(self.0, ids.as_ptr(), ids.len() as _, images as _)) } }
     #[allow(clippy::too_many_arguments)]

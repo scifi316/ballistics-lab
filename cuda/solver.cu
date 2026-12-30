@@ -21,10 +21,10 @@ struct Mat { int kind; float rho, G, K, s, gamma, A, B, n, C, m, Tm, cp, D1, D2,
 
 struct Grid {
     int nx, ny, nz, bx, by, bz, nf, nb3;
-    float dx, inv; int sx, sy; float mu; int clamp; float cz1, damp;
+    float dx, inv; int sx, sy; float mu; int clamp; float cz1, damp; int hf;      // hf: velocity field of the head behind the armour, 0 = none
     float *kx, *ky, *kz, *px, *py, *pz, *wx, *wy, *wz;
     int *lx, *ly, *lz, *mask, *slot;
-    int grp[16]; float frho[16];
+    int grp[16]; float frho[16], fill[16];     // fill: share of a cell two fields must fill before they touch
 };
 struct Part { float* c[NCOL]; };
 
@@ -187,7 +187,7 @@ __global__ void k_contact(int n, Grid g, float dt, const int* clist, float4* gv,
             const float4 qa = gv[na], qb = gv[nb]; float3 va = make_float3(qa.x, qa.y, qa.z), vb = make_float3(qb.x, qb.y, qb.z);
             const float3 rel = va - vb; const float mr = ma * mb / (ma + mb); bool bonded = false; float3 imp = make_float3(0, 0, 0);
             const float3 nn = norm((1 / g.frho[a]) * grad(g, gm, a, ii, j, k) - (1 / g.frho[b]) * grad(g, gm, b, ii, j, k)); const float vn = dot(rel, nn);
-            if (bonds && a > 0 && g.grp[a] != g.grp[b]) {
+            if (bonds && a > 0 && g.grp[a] != g.grp[b] && g.grp[a] < 4 && g.grp[b] < 4) {
                 const int q = pairid(g.grp[a], g.grp[b]) * nc * 64 + i; const float s = gb[q];
                 if (s > 0) {
                     const float3 tr = vn < 0 ? rel - vn * nn : rel; const float load = 2.5f * mr * len(tr) / (dt * g.wx[ii] * g.wy[j]) / s;   // the interface load is shared by about 2.5 node layers
@@ -196,7 +196,7 @@ __global__ void k_contact(int n, Grid g, float dt, const int* clist, float4* gv,
                 }
             }
             if (!bonded) {
-                if (vn >= 0 || (ma / g.frho[a] + mb / g.frho[b]) < .75f * size) continue;
+                if (vn >= 0 || (ma / g.frho[a] + mb / g.frho[b]) < fmaxf(g.fill[a], g.fill[b]) * size) continue;
                 const float jn = -mr * vn; const float3 vt = rel - vn * nn; const float lt = len(vt); imp = jn * nn;
                 if (lt > 1e-9f) imp = imp - (fminf(g.mu * jn, mr * lt) / lt) * vt;
             }
@@ -383,22 +383,22 @@ __global__ void k_pack(int n, Part p, const int* where, const int* ids, Pack k, 
       b[0] = c(sqrtf(F(VX) * F(VX) + F(VY) * F(VY) + F(VZ) * F(VZ)) / k.vtop * (200.f / 255)); b[1] = c(sqrtf(mises(devi(s)) / 2.5f)); b[2] = c(sqrtf(fmaxf(F(EP), 0) / 3));
       b[3] = c((F(T_) - 293) / 1200); b[4] = c(F(D_)); b[5] = c((mean / 2 * 127 + 127) / 255); }
 }
-__global__ void k_xray(int n, Part p, int nm, int w, int h, float x0, float px, int mirror, float xs, float* img) {
-    ID; const unsigned f = INF(i); if (f & IDLE) return; const float q = F(VOL) * MT[f & 255].rho / (px * px) * .1f;     // mg/mm2 -> g/cm2
-    for (int side = 0; side <= mirror; side++) {
-        const float xx = side ? xs - F(X) : F(X) - xs, u = (xx - x0) / px - .5f, v = F(Z) / px - .5f; const int iu = (int)floorf(u), iv = (int)floorf(v); const float fu = u - iu, fv = v - iv;
+__global__ void k_xray(int n, Part p, int nm, int w, int h, float x0, float px, int mirror, float xs, int hf, float* img) {
+    ID; const unsigned f = INF(i); if (f & IDLE) return; const int m = hf && (int)((f >> 8) & 255) == hf ? 3 : 1; const float q = F(VOL) * MT[f & 255].rho / (px * px) * .1f / (m * m), l = cbrtf(F(VOL)) / 3;     // mg/mm2 -> g/cm2; the head's larger particles are spread over 3x3 points
+    for (int side = 0; side <= mirror; side++) for (int e = 0; e < m * m; e++) {
+        const float xx = (side ? xs - F(X) : F(X) - xs) + (e / m - m / 2) * l, u = (xx - x0) / px - .5f, v = (F(Z) + (e % m - m / 2) * l) / px - .5f; const int iu = (int)floorf(u), iv = (int)floorf(v); const float fu = u - iu, fv = v - iv;
         if (iu < 0 || iv < 0 || iu > w - 2 || iv > h - 2) continue;
         float* o = img + (size_t)(f & 255) * w * h + (size_t)iu * h + iv; atomicAdd(o, q * (1 - fu) * (1 - fv)); atomicAdd(o + h, q * fu * (1 - fv)); atomicAdd(o + 1, q * (1 - fu) * fv); atomicAdd(o + h + 1, q * fu * fv);
     }
 }
 __global__ void k_squash(int n, const float* a, float k, unsigned short* o) { ID; o[i] = (unsigned short)(sqrtf(clampf(a[i] * k, 0, 1)) * 65535); }
-__global__ void k_sums(int n, Part p, double* out) {      // kinetic energy of bullets and armour, then dissipated work of each
-    ID; const unsigned q = INF(i); const int f = (q >> 8) & 255 ? 1 : 0; const float w = F(W_); if (w != 0) atomicAdd(out + 2 + f, (double)w);
+__global__ void k_sums(int n, Part p, int hf, double* out) {      // kinetic energy of bullets, armour and head, then dissipated work of each
+    ID; const unsigned q = INF(i); const int v = (q >> 8) & 255, f = !v ? 0 : v == hf ? 2 : 1; const float w = F(W_); if (w != 0) atomicAdd(out + 3 + f, (double)w);
     if (!(q & IDLE)) atomicAdd(out + f, (double)(.5f * F(VOL) * MT[q & 255].rho * (F(VX) * F(VX) + F(VY) * F(VY) + F(VZ) * F(VZ))));
 }
 __global__ void k_take(int n, const float* col, const int* where, const int* ids, float* out) { ID; out[i] = col[where ? where[ids ? ids[i] : i] : i]; }
 __global__ void k_fire(int n, Part p, int a, int b) { ID; const int k = ((int*)p.c[PID])[i]; if (k >= a && k < b) INF(i) &= ~WAIT; }
-__global__ void k_settle(int n, Part p, float z0, float z1) { ID; const unsigned q = INF(i); if (q & IDLE) return; F(VX) = F(VY) = F(VZ) = 0; if (F(Z) < z0 || F(Z) > z1) INF(i) = q | DEAD; }
+__global__ void k_settle(int n, Part p, float z0, float z1, int hf) { ID; const unsigned q = INF(i); if (q & IDLE) return; F(VX) = F(VY) = F(VZ) = 0; if (hf && ((q >> 8) & 255) == hf) return; if (F(Z) < z0 || F(Z) > z1) INF(i) = q | DEAD; }
 
 // ------------------------------------------------------------------ interface for Rust
 #define API extern "C" int
@@ -432,10 +432,10 @@ API bl_particles(Solver* s, int n, const float* const* cols, float dt) {
     for (int k = 0; k < NCOL; k++) { s->p.c[k] = (float*)((char*)s->cols.p + st * k); if (cols[k]) TRY(cudaMemcpy(s->p.c[k], cols[k], (size_t)n * 4, cudaMemcpyHostToDevice)); else TRY(cudaMemset(s->p.c[k], 0, (size_t)n * 4)); }
     s->scratch = (float*)s->spare.p; RUN(k_where, n, (int*)s->p.c[PID], (int*)s->where.p); return 0;
 }
-struct GridIn { int nx, ny, nz, nf; float dx, inv; int sx, sy; float mu; int clamp; float cz1; const float* k[3]; const int* lut[3]; int nlut[3]; const int* mask; const int* grp; const float* frho; };
+struct GridIn { int nx, ny, nz, nf; float dx, inv; int sx, sy; float mu; int clamp; float cz1; int hf; const float* k[3]; const int* lut[3]; int nlut[3]; const int* mask; const int* grp; const float *frho, *fill; };
 API bl_grid(Solver* s, const GridIn* a) {
-    Grid& g = s->g; g.nx = a->nx; g.ny = a->ny; g.nz = a->nz; g.nf = a->nf; g.bx = g.nx / 4; g.by = g.ny / 4; g.bz = g.nz / 4; g.nb3 = g.bx * g.by * g.bz; g.dx = a->dx; g.inv = a->inv; g.sx = a->sx; g.sy = a->sy; g.mu = a->mu; g.clamp = a->clamp; g.cz1 = a->cz1; g.damp = 1;
-    for (int f = 0; f < g.nf; f++) { g.grp[f] = a->grp[f]; g.frho[f] = a->frho[f]; }
+    Grid& g = s->g; g.nx = a->nx; g.ny = a->ny; g.nz = a->nz; g.nf = a->nf; g.bx = g.nx / 4; g.by = g.ny / 4; g.bz = g.nz / 4; g.nb3 = g.bx * g.by * g.bz; g.dx = a->dx; g.inv = a->inv; g.sx = a->sx; g.sy = a->sy; g.mu = a->mu; g.clamp = a->clamp; g.cz1 = a->cz1; g.hf = a->hf; g.damp = 1;
+    for (int f = 0; f < g.nf; f++) { g.grp[f] = a->grp[f]; g.frho[f] = a->frho[f]; g.fill[f] = a->fill[f]; }
     const int nn[3] = {g.nx, g.ny, g.nz}; std::vector<float> h; std::vector<int> t; size_t of[9]; size_t ot[4];
     for (int d = 0; d < 3; d++) {
         const float* K = a->k[d]; const int n = nn[d]; of[d * 3] = h.size(); h.insert(h.end(), K, K + n + 1); of[d * 3 + 1] = h.size(); for (int i = 0; i < n; i++) h.push_back((K[i + 1] + K[i]) / 2);
@@ -504,8 +504,8 @@ API bl_stage(Solver* s, int stage, int full) {
     return 0;
 }
 API bl_fire(Solver* s, int a, int b) { RUN(k_fire, s->n, s->p, a, b); return 0; }
-API bl_settle(Solver* s, float z0, float z1) { RUN(k_settle, s->n, s->p, z0, z1); return 0; }
-API bl_sums(Solver* s, double* out) { TRY(cudaMemset(s->tiny.p, 0, 64)); RUN(k_sums, s->n, s->p, (double*)s->tiny.p); TRY(cudaMemcpy(out, s->tiny.p, 32, cudaMemcpyDeviceToHost)); return 0; }
+API bl_settle(Solver* s, float z0, float z1) { RUN(k_settle, s->n, s->p, z0, z1, s->g.hf); return 0; }
+API bl_sums(Solver* s, double* out) { TRY(cudaMemset(s->tiny.p, 0, 64)); RUN(k_sums, s->n, s->p, s->g.hf, (double*)s->tiny.p); TRY(cudaMemcpy(out, s->tiny.p, 48, cudaMemcpyDeviceToHost)); return 0; }
 // one column for chosen particles (ids on the host), or for all of them in pid order when ids is null
 API bl_take(Solver* s, int col, const int* ids, int n, float* out) {
     if (s->pack.need((size_t)n * 12)) return 1; const int* d = nullptr;
@@ -517,7 +517,7 @@ API bl_record(Solver* s, const int* ids, int n, int images) { s->nids = n; if (s
 API bl_frame(Solver* s, const Pack* k, unsigned short* out, int nm, int w, int h, float x0, float px, int mirror, float xs, float scale, unsigned short* xray, void** ev) {
     const int ni = nm * w * h; if (s->pack.need((size_t)s->nids * 12) || s->sq.need((size_t)ni * 2)) return 1;
     RUN(k_pack, s->nids, s->p, (int*)s->where.p, (int*)s->ids.p, *k, (unsigned short*)s->pack.p); TRY(cudaMemcpyAsync(out, s->pack.p, (size_t)s->nids * 12, cudaMemcpyDeviceToHost));
-    TRY(cudaMemsetAsync(s->img.p, 0, (size_t)ni * 4)); RUN(k_xray, s->n, s->p, nm, w, h, x0, px, mirror, xs, (float*)s->img.p); RUN(k_squash, ni, (float*)s->img.p, scale, (unsigned short*)s->sq.p); TRY(cudaMemcpyAsync(xray, s->sq.p, (size_t)ni * 2, cudaMemcpyDeviceToHost));
+    TRY(cudaMemsetAsync(s->img.p, 0, (size_t)ni * 4)); RUN(k_xray, s->n, s->p, nm, w, h, x0, px, mirror, xs, s->g.hf, (float*)s->img.p); RUN(k_squash, ni, (float*)s->img.p, scale, (unsigned short*)s->sq.p); TRY(cudaMemcpyAsync(xray, s->sq.p, (size_t)ni * 2, cudaMemcpyDeviceToHost));
     cudaEvent_t e; TRY(cudaEventCreate(&e)); TRY(cudaEventRecord(e)); *ev = e; return 0;
 }
 API bl_wait(void* ev) { cudaEvent_t e = (cudaEvent_t)ev; TRY(cudaEventSynchronize(e)); TRY(cudaEventDestroy(e)); return 0; }

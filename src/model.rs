@@ -4,6 +4,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::{collections::BTreeMap, path::Path};
 
+/// longest run time after the last shot, us
+pub const LONGEST: f64 = 10000.0;
 pub type Obj = Map<String, Value>;
 
 /// A material as stored on disk: name, kind, colour, source and its numbers. The numbers differ by kind, so they stay in a map.
@@ -141,6 +143,13 @@ impl Default for Sheet { fn default() -> Self { Sheet { shape: "rect".into(), w:
 #[serde(default)]
 pub struct Shot { pub x: f64, pub y: f64, pub angle: f64, pub dir: f64, pub yaw: f64, pub v: Option<f64>, pub delay: Option<f64>, pub bullet: Option<Bullet> }
 
+/// A block of skin and flesh where the head would be: `standoff` behind the armour.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Head { /// skin and flesh together, mm
+    pub depth: f64, pub skin: f64, pub skin_mat: String, pub flesh_mat: String }
+impl Default for Head { fn default() -> Self { Head { depth: 50.0, skin: 2.0, skin_mat: "skin".into(), flesh_mat: "gel".into() } } }
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
@@ -154,6 +163,9 @@ pub struct Config {
     pub impact: f64,
     /// every shot is followed for at least this long, us, to show what happens after the outcome is clear
     pub least: f64,
+    /// follow the last shot for exactly this long, us; without it a run ends once the outcome is clear
+    #[serde(skip_serializing_if = "Option::is_none")] pub run: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")] pub head: Option<Head>,
     #[serde(skip_serializing_if = "Option::is_none")] pub parent: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub vlo: Option<f64>, #[serde(skip_serializing_if = "Option::is_none")] pub vhi: Option<f64>, #[serde(skip_serializing_if = "Option::is_none")] pub steps: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")] pub cfl: Option<f64>, #[serde(skip_serializing_if = "Option::is_none")] pub fine: Option<f64>, pub full: bool, pub nosym: bool,
@@ -163,7 +175,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Config { name: String::new(), kind: "run".into(), dx: 0.4, edge: "frame".into(), standoff: 0.0, behind: 60.0, tmax: 400.0, interval: 4.0, friction: 0.15, bullet: Bullet::default(), layers: vec![], sheet: None, shots: vec![], v: 0.0,
-            materials: BTreeMap::new(), created: 0.0, staged: true, solid: 0.5, impact: 1.0, least: 150.0, parent: None, vlo: None, vhi: None, steps: None, cfl: None, fine: None, full: false, nosym: false, panel: None, angle: None, offset: None, yaw: None }
+            materials: BTreeMap::new(), created: 0.0, staged: true, solid: 0.5, impact: 1.0, least: 150.0, run: None, head: None, parent: None, vlo: None, vhi: None, steps: None, cfl: None, fine: None, full: false, nosym: false, panel: None, angle: None, offset: None, yaw: None }
     }
 }
 impl Config {
@@ -177,6 +189,8 @@ impl Config {
     }
     pub fn check(&self) -> Result<()> {
         for (n, v, a, b) in [("Grid size", self.dx, 0.15, 3.0), ("Longest time", self.tmax, 20.0, 2000.0), ("Frame interval", self.interval, 0.5, 50.0), ("Space behind", self.behind, 10.0, 150.0)] { if !(a..=b).contains(&v) { bail!("{n} must be between {a} and {b}") } }
+        if self.run.is_some_and(|t| !(20.0..=LONGEST).contains(&t)) { bail!("The run time must be between 20 and {LONGEST} us") }
+        if let Some(h) = &self.head { if !(10.0..=150.0).contains(&h.depth) || !(0.5..=10.0).contains(&h.skin) || h.skin > h.depth - 5.0 { bail!("The head must be 10 to 150 mm deep, with 0.5 to 10 mm of skin") } if !(0.0..=150.0).contains(&self.standoff) { bail!("The gap to the head must be 0 to 150 mm") } }
         if self.layers.is_empty() { bail!("Add at least one armor layer") }
         let s = self.sheet.as_ref().unwrap(); for v in [s.w, s.h.unwrap_or(s.w)] { if !(20.0..=600.0).contains(&v) { bail!("The sheet must be 20 to 600 mm across") } }
         for s in &self.shots { if !(20.0..=2000.0).contains(&s.v.unwrap_or(0.0)) { bail!("Speed must be between 20 and 2000 m/s") } if !(0.0..=75.0).contains(&s.angle) { bail!("Shot angle must be between 0 and 75 degrees") } }

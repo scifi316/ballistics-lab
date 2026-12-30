@@ -5,7 +5,7 @@ use std::path::Path;
 
 fn lay(m: &str, t: f64, bond: f64) -> Layer { Layer { mat: m.into(), t, bond, ..Default::default() } }
 fn square(w: f64) -> Option<Sheet> { Some(Sheet { w, h: Some(w), ..Default::default() }) }
-fn never() -> bool { false }
+fn never() -> Ask { Ask::Go }
 fn show(tag: &str, m: &Meta) {
     let r = m.result.as_ref().unwrap(); let e = &r.energy; let g = |t: f64| m.frames.iter().find(|f| f.t >= t).map_or(0.0, |f| f.bulge);
     println!("{tag:18} {:10} end {:4.0} m/s{} vr={:4.0} bulge={:5.2}@{:.0} b40={:.2} b80={:.2} v40={:.0} dia={:.1} torn={:.0} t={:.0} N={:.2}M wall={}s KE {:.0}/{:.0} work {:.0}/{:.0} other {:.0}", r.worst.verdict, r.worst.vend, if r.worst.timeout { ", still growing" } else { "" }, r.worst.vr, r.worst.bulge, r.worst.bulge_t, g(40.0), g(80.0), m.frames.iter().find(|f| f.t >= 40.0).map_or(0.0, |f| f.vz), r.worst.dia, r.worst.torn, m.frames.last().unwrap().t, m.particles as f64 / 1e6, m.wall, e.bullet_ke, e.armor_ke, e.bullet_work, e.armor_work, e.other);
@@ -29,6 +29,13 @@ fn bulge(l: &Library, k: &str, dx: f64) -> Result<()> {
     let (b, v, t, rho, w, r, tm) = match k { "zhu" => (Bullet { mass: 7.73, ..p }, 335., 11., 0.88, 300., "14.6 at 400 us", 600.), "arl9" => (p, 436., 11.07, 0.97, 380., "16.3 to 17.1", 600.), "arlb" => (ball, 406., 11.07, 0.97, 254., "3.3", 220.), _ => bail!("unknown case {k}") };
     let mut m = l.mat("uhmwpe").unwrap().clone(); m.0.insert("rho".into(), rho.into()); let c = Config { bullet: b, v, layers: vec![lay("u", t, 0.)], materials: [("u".to_string(), m)].into(), sheet: square(w), dx, full: true, tmax: tm, behind: 40., ..Default::default() };
     let m = simulate_safe(&c, l, None, &never)?; let g = |t: f64| m.frames.iter().find(|f| f.t >= t).map_or(0.0, |f| f.bulge); let q = &m.result.as_ref().unwrap().worst; println!("{k} dx={dx} {} peak {:.1} mm at {:.0} us, measured {r}; at 100/200/300/400: {:.1} {:.1} {:.1} {:.1}; {} s", q.verdict, q.bulge, q.bulge_t, g(100.), g(200.), g(300.), g(400.), m.wall); Ok(())
+}
+/// Steel ball or fragment into gelatin, with or without skin: how deep is it after a given time?   gel ball|bare|skin speed dx us
+fn gel(l: &Library, k: &str, v: f64, dx: f64, us: f64, mu: f64) -> Result<()> {
+    let b = match k { "ball" => Bullet { name: "BB".into(), nose: "sphere".into(), d: 4.5, mass: 0.375, jacket_t: 0., core: "fspsteel".into(), ..Default::default() }, _ => l.bullet("fsp17").unwrap().clone() }; let mut hard = l.mat("fspsteel").unwrap().clone(); hard.0.insert("c0".into(), 2.0.into()); hard.0.insert("G".into(), 20.0.into()); let b = Bullet { core: "hard".into(), ..b }; // stays rigid here, so a softer one gives the same path with longer time steps
+    let mut la = vec![lay("gel", if k == "ball" { (v * us / 1000. + 15.).min(0.6 * v) } else { 40. }, 0.)]; if k == "skin" { la.insert(0, lay("skin", 2., 0.)) }
+    let c = Config { bullet: b, v, layers: la, sheet: square(if k == "ball" { 70. } else { 60. }), dx, edge: "free".into(), run: Some(us), friction: mu, behind: 10., interval: 20., fine: Some(9.), cfl: std::env::var("CFL").ok().and_then(|v| v.parse().ok()), materials: [("hard".to_string(), hard)].into(), ..Default::default() };
+    let m = simulate_safe(&c, l, None, &never)?; println!("{k} {v} m/s dx={dx}: depth {} mm, speed {} m/s at 0.2, 0.4 .. of {us} us; {} s", (1..=5).map(|i| format!("{:.1}", m.frames[(m.frames.len() - 1) * i / 5].tip)).collect::<Vec<_>>().join(" "), (1..=5).map(|i| format!("{:.0}", m.frames[(m.frames.len() - 1) * i / 5].vz)).collect::<Vec<_>>().join(" "), m.wall); Ok(())
 }
 fn physics(l: &Library) -> Result<()> {
     let c = Config { bullet: l.bullet("9fmj").unwrap().clone(), v: 400., layers: vec![lay("7075", 2., 0.), lay("uhmwpe", 4., 10.)], sheet: square(50.), dx: 0.8, edge: "free".into(), ..Default::default() }; let mut s = Sim::new(Setup::new(&c, l)?)?; s.fire(0)?;
@@ -64,7 +71,7 @@ pub fn main(a: &[String]) -> Result<()> {
         Some("load") => { let p = crate::player::Player::open(Path::new(&a[1]), "x")?; println!("{:.0} frames/s from disk, {:.2} million particles each", p.load_speed(), p.stat[0].n as f64 / 1e6) }
         Some("events") => { let m = crate::player::read_meta(Path::new(&a[1]))?; let f = &m.frames; println!("{} frames, {:.0} us", f.len(), f.last().unwrap().t); let ev = crate::timeline::events(&m); for e in &ev { println!("  {:7.1} us  frame {:3}  {:?}: {}", e.t, e.at, e.kind, e.text) }
             use crate::timeline::{jump, nearest, step, Step}; for at in 0..f.len() { for s in [Step::Frame, Step::Us(1.), Step::Us(10.), Step::Us(100.)] { for n in [1, 5, 10, 50] { let (u, d) = (step(f, at, s, n), step(f, at, s, -n)); assert!(if at + 1 < f.len() { u > at } else { u == at }, "step ahead"); assert!(if at > 0 { d < at } else { d == 0 }, "step back"); if let Step::Us(x) = s { let want = f[at].t + x * n as f64; if u > at + 1 && want <= f[f.len() - 1].t { assert!((f[u].t - want).abs() <= 14.1, "lands near the asked time") } } } } assert_eq!(nearest(f, f[at].t), at); if let Some(i) = jump(&ev, at, true) { assert!(i > at) } if let Some(i) = jump(&ev, at, false) { assert!(i < at) } } println!("  steps and jumps ok") }
-        Some("limit") => for n in list() { limit(&l, &n, num(2, 0.8))? }, Some("bulge") => for n in list() { bulge(&l, &n, num(2, 0.8))? }, Some("physics") => physics(&l)?,
+        Some("limit") => for n in list() { limit(&l, &n, num(2, 0.8))? }, Some("bulge") => for n in list() { bulge(&l, &n, num(2, 0.8))? }, Some("physics") => physics(&l)?, Some("gel") => for v in a[2].split(',') { gel(&l, &a[1], v.parse()?, num(3, 0.5), num(4, 1200.), num(5, 0.15))? },
         Some("speed") => { stages(&l, &case(&l, "al9")?, 2.0, 300)?; let mut c = sheet3(&l, num(1, 0.6)); c.staged = false; stages(&l, &c, 3.0, 40)? }
         Some("sheet") => { let mut c = sheet3(&l, num(1, 0.6)); c.staged = a.get(2).is_none_or(|x| x != "all"); let m = simulate_safe(&c, &l, None, &never)?; show("sheet", &m); for s in &m.result.unwrap().shots { println!("   shot at {:.0},{:.0}: {} bulge {:.2} (before {:.2}) at {:.0} us, depth {:.1}, torn {:.0}", s.x, s.y, s.verdict, s.bulge, s.bulge_before, s.bulge_t, s.depth, s.torn) } }
         _ => bail!("check cmp|limit|bulge|physics|speed|sheet"),
