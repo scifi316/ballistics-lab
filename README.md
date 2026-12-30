@@ -5,7 +5,9 @@ You can change the bullet, every armor layer and every material.
 
 **It is an estimate, not a rating.** Use it to learn, to compare ideas, and to pick what to send to a lab. Never decide what is safe to wear from it.
 
-![A 7.62 mm bullet going through hex alumina tiles backed by UHMWPE](docs/tiles.jpg)
+![A 7.62 mm bullet going through hex alumina tiles backed by UHMWPE, cut open](docs/tiles-3d.gif)
+
+*A 7.62 mm bullet at 847 m/s going through hex alumina tiles backed by UHMWPE, cut open to show the inside.*
 
 - 38 bullet presets and 43 materials, all editable
 - Sheets of any size: rectangle, rounded, circle or hexagon, in one piece or as square, brick or hex tiles
@@ -14,6 +16,19 @@ You can change the bullet, every armor layer and every material.
 - Color by material, speed, stress, strain, heat, damage or pressure; saves images and videos
 
 **[Download the latest release](https://github.com/scifi316/ballistics-lab/releases/latest)** (Windows, includes seven calculated examples)
+
+## See it in action
+
+These are the examples that come with the app, recorded from its own window.
+
+| | |
+|---|---|
+| ![A 9 mm bullet pushing a deep bulge into a UHMWPE sheet, with an x-ray below](docs/uhmwpe.gif) | ![A .44 Magnum bullet flattening against a steel plate, with an x-ray below](docs/ar500.gif) |
+| **Stopped:** 9 mm on 8 mm UHMWPE. Section above, x-ray below; the dashed line is the head. | **Stopped:** .44 Magnum hollow point flattening on 1/8 in AR500 steel. |
+| ![A 9 mm bullet punching through a mild steel sheet](docs/steel.gif) | ![A 9 mm bullet sliding along a steel plate after an angled hit](docs/angled.gif) |
+| **Went through:** 9 mm punching a plug out of 1/8 in mild steel. | **Deflected:** 9 mm hitting 1/8 in AR500 at 45°. |
+| ![Three bullets hitting one sheet, one after the other](docs/three.gif) | ![The app playing back a finished run](docs/playback.jpg) |
+| **Three shots** on one sheet of UHMWPE backed with 7075 aluminum, each hitting what the last one left. | **The app:** settings on the left, playback and event timeline in the middle, results on the right. |
 
 ## What you need
 
@@ -74,8 +89,6 @@ Setting tips:
 - **Compare** lists all your runs side by side.
 
 ## Playing a run
-
-![The event timeline under a finished run](docs/playback.jpg)
 
 Events are marked on the timeline: fired, hit, back face starts to move, half speed, tears, reaches the head, largest bulge, outcome. Point at one to read it, click it to go there, or pick it from **Events**.
 Scroll on the timeline to zoom, right-drag to move along it, double-click to see all of it, hold Shift while dragging for ten times finer control.
@@ -189,7 +202,7 @@ Also checked (`check physics`): momentum is conserved to 0.001 %, the pressure w
 Each material lists its source and whether it is published, scaled or an estimate (Materials, Edit).
 
 Bulge: [Zhu et al. 2024](https://www.mdpi.com/2073-4360/16/10/1427); [US Army Research Laboratory report](https://www.govinfo.gov/content/pkg/GOVPUB-D101-PURL-gpo56808/pdf/GOVPUB-D101-PURL-gpo56808.pdf).
-Limits: Weldox 460E: Boervik et al. 2001 (limit quoted from memory, not re-read). 7075: [Jung, Lee and Hong 2019](https://pmc.ncbi.nlm.nih.gov/articles/PMC6747804).
+Limits: Weldox 460E: Børvik et al. 2001 (limit quoted from memory, not re-read). 7075: [Jung, Lee and Hong 2019](https://pmc.ncbi.nlm.nih.gov/articles/PMC6747804).
 UHMWPE 4.1 mm: [Bian et al. 2024](https://pmc.ncbi.nlm.nih.gov/articles/PMC11548530/) (that test had gelatin behind it, this one air). UHMWPE 10 and 20 mm:
 [Nguyen et al. 2015](https://doi.org/10.1016/j.ijimpeng.2014.07.008), as quoted in a search extract. 9 mm on 2 mm steel: a [2022 study](https://www.degruyterbrill.com/document/doi/10.1515/mt-2022-0035/pdf) seen as a search extract, steel grade not known, run here as A36.
 
@@ -198,4 +211,12 @@ UHMWPE 4.1 mm: [Bian et al. 2024](https://pmc.ncbi.nlm.nih.gov/articles/PMC11548
 `cuda/solver.cu` physics · `src/sim.rs` geometry, grid, stages · `src/record.rs` shot tracking, outcome, recording · `src/model.rs` settings and bullets · `src/sheet.rs` outlines, tiles, graded grid ·
 `src/app.rs`, `draw.rs`, `scene.rs`, `timeline.rs`, `player.rs`, `export.rs` the window · `src/store.rs` runs and queue · `src/checks.rs` the checks above · `assets` material and bullet library.
 
-Third-party software and its licenses are listed in [THIRD-PARTY.txt](THIRD-PARTY.txt).
+## Credits
+
+This project stands on published work by others: the material point method of Hu, Jiang and their co-authors, the material models of Johnson, Cook and Holmquist, material constants and ballistic tests from many research groups, and X-ray data from NIST.
+**[CREDITS.md](CREDITS.md)** lists every source and what it was used for. Software libraries and their licenses are in [THIRD-PARTY.txt](THIRD-PARTY.txt).
+
+## License
+
+[MIT](LICENSE). You may use, change and share it, also commercially, as long as you keep the copyright notice. It comes without any warranty.
+The libraries listed in [THIRD-PARTY.txt](THIRD-PARTY.txt) keep their own licenses.
