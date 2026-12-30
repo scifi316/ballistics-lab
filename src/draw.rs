@@ -21,6 +21,7 @@ const BV: &str = "out vec2 uv;void main(){vec2 q=vec2(gl_VertexID&1,gl_VertexID>
 const BF: &str = "in vec2 uv;out vec4 o;uniform vec3 top,bot,line;uniform int grid;uniform vec4 sec;uniform mat4 inv;uniform float ground;float ln(vec2 p,float s){vec2 q=p/s;vec2 g=abs(fract(q-.5)-.5)/max(fwidth(q),vec2(1e-6));return 1.-min(min(g.x,g.y),1.);}
 void main(){vec3 c=mix(bot,top,uv.y*.5+.5);vec2 p=vec2(0.);float k=0.;if(grid==1){p=sec.xy+uv/sec.zw;k=1.;}if(grid==2){vec4 n=inv*vec4(uv,-1.,1.),f=inv*vec4(uv,1.,1.);vec3 a=n.xyz/n.w,b=f.xyz/f.w;float d=b.y-a.y,t=(ground-a.y)/(abs(d)<1e-6?1e-6:d);p=mix(a,b,clamp(t,0.,1.)).xz;k=t>0.&&t<1.&&a.y>ground?exp(-dot(p,p)/90000.):0.;}
  if(grid>0)c=mix(c,line,k*max(ln(p,10.)*.45,ln(p,50.)));o=vec4(c,1.);}";
+const CF: &str = "in vec2 uv;out vec4 o;uniform sampler2D t;void main(){o=vec4(texture(t,uv*.5+.5).rgb,1.);}";
 /// what is behind everything: colors at top, bottom and of the lines; lines every 10 mm, as a wall behind a section or as the ground in 3D
 #[derive(Clone, Default)]
 pub struct Backdrop { pub colors: [[f32; 3]; 3], pub grid: bool, pub ground: f32 }
@@ -38,11 +39,42 @@ pub struct Points { pub frame: Arc<Picture>, pub stat: Arc<Static>, pub key: (St
 #[derive(Clone)]
 pub struct XrayView { pub frame: Arc<Picture>, pub key: (String, usize), pub w: usize, pub h: usize, pub nm: usize, pub r: [f32; 4], pub k: Vec<f32> }
 
-pub struct Painter { bp: glow::Program, pp: glow::Program, xp: glow::Program, vao: glow::VertexArray, xvao: glow::VertexArray, vb: glow::Buffer, sb: glow::Buffer, tex: glow::Texture, up: Option<(String, usize)>, ust: Option<(String, usize)>, xup: Option<(String, usize)>, n: i32, sp: glow::Program, sv: [(glow::VertexArray, glow::Buffer); 2], skey: u64 }
+/// A finished picture of one pane. The window redraws many times a second, also while the card is calculating, and drawing
+/// millions of particles again each time took up to half of its time.
+struct Kept { size: (i32, i32), key: u64, many: glow::Framebuffer, one: glow::Framebuffer, tex: glow::Texture, rb: [glow::Renderbuffer; 2] }
+/// what a picture depends on
+pub struct Sum(std::collections::hash_map::DefaultHasher);
+impl Sum { fn new() -> Sum { Sum(Default::default()) } fn add(mut self, v: impl std::hash::Hash) -> Sum { v.hash(&mut self.0); self } fn floats(self, v: &[f32]) -> Sum { self.add(bytemuck::cast_slice::<f32, u8>(v)) } fn end(self) -> u64 { std::hash::Hasher::finish(&self.0) } }
+impl Backdrop { fn sum(&self, s: Sum) -> Sum { s.floats(self.colors.as_flattened()).add(self.grid).floats(&[self.ground]) } }
+impl Points { fn sum(&self) -> u64 { let s = Sum::new().add(1u8).add(&self.key).add((self.d3, self.color, self.top, self.sel, self.hide, self.cube)).floats(&self.ext).floats(&self.sym).floats(self.mirrors.as_flattened()).floats(&self.sec).floats(&self.mvp).floats(&[self.ps, self.cut, self.open, self.zero]).floats(self.mats.as_flattened()); self.back.sum(s).end() } }
+impl XrayView { fn sum(&self) -> u64 { Sum::new().add(2u8).add(&self.key).add((self.w, self.h, self.nm)).floats(&self.r).floats(&self.k).end() } }
+pub enum Scene { Points(Points), Xray(XrayView) }
+
+pub struct Painter { cp: glow::Program, kept: Vec<Option<Kept>>, bp: glow::Program, pp: glow::Program, xp: glow::Program, vao: glow::VertexArray, xvao: glow::VertexArray, vb: glow::Buffer, sb: glow::Buffer, tex: glow::Texture, up: Option<(String, usize)>, ust: Option<(String, usize)>, xup: Option<(String, usize)>, n: i32, sp: glow::Program, sv: [(glow::VertexArray, glow::Buffer); 2], skey: u64 }
 impl Painter {
     pub fn new(gl: &glow::Context) -> Result<Painter, String> { unsafe {
         let prog = |v: &str, f: &str| -> Result<glow::Program, String> { let p = gl.create_program()?; for (t, s) in [(glow::VERTEX_SHADER, v), (glow::FRAGMENT_SHADER, f)] { let o = gl.create_shader(t)?; gl.shader_source(o, &format!("#version 330 core\n{s}")); gl.compile_shader(o); if !gl.get_shader_compile_status(o) { return Err(gl.get_shader_info_log(o)) } gl.attach_shader(p, o) } gl.link_program(p); if gl.get_program_link_status(p) { Ok(p) } else { Err(gl.get_program_info_log(p)) } };
-        Ok(Painter { bp: prog(BV, BF)?, pp: prog(&VS.replacen("void main", &format!("{RAMP}\nvoid main"), 1), FS)?, xp: prog(XV, XF)?, vao: gl.create_vertex_array()?, xvao: gl.create_vertex_array()?, vb: gl.create_buffer()?, sb: gl.create_buffer()?, tex: gl.create_texture()?, up: None, ust: None, xup: None, n: 0, sp: prog(SV, SF)?, sv: [(gl.create_vertex_array()?, gl.create_buffer()?), (gl.create_vertex_array()?, gl.create_buffer()?)], skey: 0 })
+        Ok(Painter { cp: prog(BV, CF)?, kept: vec![], bp: prog(BV, BF)?, pp: prog(&VS.replacen("void main", &format!("{RAMP}\nvoid main"), 1), FS)?, xp: prog(XV, XF)?, vao: gl.create_vertex_array()?, xvao: gl.create_vertex_array()?, vb: gl.create_buffer()?, sb: gl.create_buffer()?, tex: gl.create_texture()?, up: None, ust: None, xup: None, n: 0, sp: prog(SV, SF)?, sv: [(gl.create_vertex_array()?, gl.create_buffer()?), (gl.create_vertex_array()?, gl.create_buffer()?)], skey: 0 })
+    } }
+    /// Shows a pane, drawing it anew only if something in it has changed. `slot` is the pane's number, `view` its place in pixels.
+    pub fn show(&mut self, gl: &glow::Context, scene: &Scene, slot: usize, view: [i32; 4], screen: Option<glow::Framebuffer>) { unsafe {
+        let [x, y, w, h] = view; let key = match scene { Scene::Points(s) => s.sum(), Scene::Xray(s) => s.sum() }; while self.kept.len() <= slot { self.kept.push(None) }
+        if self.kept[slot].as_ref().is_some_and(|k| k.size != (w, h)) { let k = self.kept[slot].take().unwrap(); gl.delete_framebuffer(k.many); gl.delete_framebuffer(k.one); gl.delete_texture(k.tex); for r in k.rb { gl.delete_renderbuffer(r) } }
+        if self.kept[slot].is_none() { match Self::keep(gl, w, h) { Ok(k) => self.kept[slot] = Some(k), Err(e) => { eprintln!("{e}"); gl.bind_framebuffer(glow::FRAMEBUFFER, screen); return self.draw(gl, scene) } } }
+        let (many, one, tex, old) = { let k = self.kept[slot].as_ref().unwrap(); (k.many, k.one, k.tex, k.key) };
+        if old != key {
+            gl.bind_framebuffer(glow::FRAMEBUFFER, Some(many)); gl.disable(glow::SCISSOR_TEST); gl.viewport(0, 0, w, h); self.draw(gl, scene);
+            gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(many)); gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, Some(one)); gl.blit_framebuffer(0, 0, w, h, 0, 0, w, h, glow::COLOR_BUFFER_BIT, glow::NEAREST);
+            gl.bind_framebuffer(glow::FRAMEBUFFER, screen); gl.viewport(x, y, w, h); gl.enable(glow::SCISSOR_TEST); self.kept[slot].as_mut().unwrap().key = key
+        }
+        gl.disable(glow::BLEND); gl.disable(glow::DEPTH_TEST); gl.use_program(Some(self.cp)); gl.bind_vertex_array(Some(self.xvao)); gl.active_texture(glow::TEXTURE0); gl.bind_texture(glow::TEXTURE_2D, Some(tex)); gl.uniform_1_i32(gl.get_uniform_location(self.cp, "t").as_ref(), 0); gl.draw_arrays(glow::TRIANGLE_STRIP, 0, 4); gl.bind_texture(glow::TEXTURE_2D, None); gl.bind_vertex_array(None); gl.enable(glow::BLEND)
+    } }
+    pub fn draw(&mut self, gl: &glow::Context, scene: &Scene) { match scene { Scene::Points(s) => self.points(gl, s), Scene::Xray(s) => self.xray(gl, s) } }
+    unsafe fn keep(gl: &glow::Context, w: i32, h: i32) -> Result<Kept, String> { unsafe {
+        let (many, one, tex, rb) = (gl.create_framebuffer()?, gl.create_framebuffer()?, gl.create_texture()?, [gl.create_renderbuffer()?, gl.create_renderbuffer()?]);
+        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(many)); for (r, f, a) in [(rb[0], glow::RGBA8, glow::COLOR_ATTACHMENT0), (rb[1], glow::DEPTH_COMPONENT24, glow::DEPTH_ATTACHMENT)] { gl.bind_renderbuffer(glow::RENDERBUFFER, Some(r)); gl.renderbuffer_storage_multisample(glow::RENDERBUFFER, 4, f, w, h); gl.framebuffer_renderbuffer(glow::FRAMEBUFFER, a, glow::RENDERBUFFER, Some(r)) } gl.bind_renderbuffer(glow::RENDERBUFFER, None); let a = gl.check_framebuffer_status(glow::FRAMEBUFFER);
+        gl.active_texture(glow::TEXTURE0); gl.bind_texture(glow::TEXTURE_2D, Some(tex)); gl.tex_image_2d(glow::TEXTURE_2D, 0, glow::RGBA8 as i32, w, h, 0, glow::RGBA, glow::UNSIGNED_BYTE, glow::PixelUnpackData::Slice(None)); for p in [glow::TEXTURE_MIN_FILTER, glow::TEXTURE_MAG_FILTER] { gl.tex_parameter_i32(glow::TEXTURE_2D, p, glow::NEAREST as i32) } gl.bind_texture(glow::TEXTURE_2D, None);
+        gl.bind_framebuffer(glow::FRAMEBUFFER, Some(one)); gl.framebuffer_texture_2d(glow::FRAMEBUFFER, glow::COLOR_ATTACHMENT0, glow::TEXTURE_2D, Some(tex), 0); if a != glow::FRAMEBUFFER_COMPLETE || gl.check_framebuffer_status(glow::FRAMEBUFFER) != glow::FRAMEBUFFER_COMPLETE { return Err("no picture store".into()) } Ok(Kept { size: (w, h), key: 0, many, one, tex, rb })
     } }
     fn backdrop(&self, gl: &glow::Context, b: &Backdrop, d3: bool, sec: [f32; 4], mvp: &[f32; 16]) { unsafe {
         let c = b.colors[0]; gl.clear_color(c[0], c[1], c[2], 1.0); gl.depth_mask(true); gl.clear(glow::COLOR_BUFFER_BIT | glow::DEPTH_BUFFER_BIT); if !b.grid && b.colors[0] == b.colors[1] { return }
