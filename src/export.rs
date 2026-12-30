@@ -7,7 +7,7 @@ enum Sink { Image, Ffmpeg(Child, [usize; 2]), Avi(Avi), Unset }
 pub struct Export { pub path: PathBuf, plan: Vec<(usize, u32)>, done: usize, fps: f64, sink: Sink, wait: u8, asked: bool }
 impl Export {
     pub fn new(dir: PathBuf, name: &str, video: bool, plan: Vec<(usize, u32)>) -> Result<Export> {
-        std::fs::create_dir_all(&dir)?; let base: String = name.chars().map(|c| if c.is_alphanumeric() || "-+.".contains(c) { c } else { '_' }).take(90).collect(); let ff = video && command().arg("-version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success()); let ext = if !video { "png" } else if ff { "mp4" } else { "avi" };
+        std::fs::create_dir_all(&dir)?; let base: String = name.trim_start_matches('.').chars().map(|c| if c.is_alphanumeric() || "-+.".contains(c) { c } else { '_' }).take(90).collect(); let ff = video && command().arg("-version").stdout(Stdio::null()).stderr(Stdio::null()).status().is_ok_and(|s| s.success()); let ext = if !video { "png" } else if ff { "mp4" } else { "avi" };
         let path = (1..).map(|i| dir.join(if i == 1 { format!("{base}.{ext}") } else { format!("{base}_{i}.{ext}") })).find(|p| !p.exists()).unwrap(); Ok(Export { path, plan, done: 0, fps: 30.0, sink: if video { Sink::Unset } else { Sink::Image }, wait: 2, asked: false })
     }
     /// true when the window has had time to draw the frame and a picture should be taken

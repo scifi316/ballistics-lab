@@ -27,7 +27,8 @@ pub struct Meta {
     pub version: u32, pub status: String, pub n: usize, pub ext: Vec<f64>, pub xs: f64, pub ys: f64, pub symx: bool, pub symy: bool, pub front: f64, pub back: f64, pub h: f64, pub materials: Vec<Material>, pub layers: Vec<LayerMeta>,
     #[serde(rename = "bulletLength")] pub bullet_length: f64, #[serde(rename = "bulletD")] pub bullet_d: f64, pub sheet: Sheet, #[serde(deserialize_with = "half")] pub half: Option<Vec<f64>>, pub shots: Vec<ShotMeta>, pub xray: Xray, pub particles: usize, pub cells: usize, pub dt: f64, pub frames: Vec<Frame>, pub panel: f64,
     pub standoff: f64, pub areal: f64, pub weight: f64, pub wall: f64, pub progress: f64, pub v0: f64, pub result: Option<Outcome>, /// recorded particles in each stage
-    pub stages: Vec<usize>,
+    pub stages: Vec<usize>, /// most memory this process held, and memory of its data on the card, bytes
+    pub ram: u64, pub vram: u64,
 }
 
 /// The first version stored true here when only half the scene was mirrored, false for a quarter.
@@ -186,7 +187,7 @@ pub fn simulate(cfg: &Config, lib: &Library, out: Option<&Path>, stop: &dyn Fn()
         let rec = Frame { t: (sim.t * 1000.0).round() / 1000.0, travel, shot: fired, ke: su[0], kea: su[1], wb: su[2], wa: su[3], stage: sim.stage, shots: tracks[..fired].iter().map(|t| ShotNow { v: t.last.v, bulge: t.last.bulge }).collect(), ..l };
         if !rec.v.is_finite() || !rec.ke.is_finite() || rec.ke > 1.3 * esum.max(1e-9) { bail!(Unstable) }
         if let Some(w) = &mut writer { let (p, x) = w.buffers(rest.len() * 6, nm * iw * ih)?; let e = &sim.s.ext; let ev = g.frame(&Pack { ext: [e[0] as f32, e[1] as f32, e[2] as f32], vtop: vtop as f32 }, &p, nm, iw, ih, rx0, px, sim.s.symx, sim.s.ox, (1 + sim.s.symy as u8) as f64 / 40.0, &x)?; w.send(Job { fr: meta.frames.len(), ev, p, x, rest: rest.clone() })? }
-        if let Some(p) = &mut probe { p(&sim, &rec) } meta.frames.push(rec); meta.wall = (clock.elapsed().as_secs_f64() * 10.0).round() / 10.0; meta.cells = sim.blocks * 64;
+        if let Some(p) = &mut probe { p(&sim, &rec) } meta.frames.push(rec); meta.wall = (clock.elapsed().as_secs_f64() * 10.0).round() / 10.0; meta.cells = sim.blocks * 64; meta.ram = crate::usage::peak(); meta.vram = crate::gpu::held();
         let done = tracks.iter().filter(|t| t.verdict.is_some()).count(); let cur = if fired > 0 && tracks[fired - 1].verdict.is_none() { ((sim.t - tracks[fired - 1].t0.unwrap()) / cfg.tmax).min(1.0) } else { 0.0 }; meta.progress = ((done as f64 + cur) / ns as f64).min(1.0);
         if stop() { cancelled = done < ns; break } if done == ns && !(cfg.full && sim.t < cfg.tmax) && sim.t - tracks[ns - 1].t0.unwrap() >= cfg.least - 1e-6 { break }
         if let Some(w) = &writer { save(&meta, w.ready())? } sim.step(if sim.t < close { nsub / often } else { nsub })?;

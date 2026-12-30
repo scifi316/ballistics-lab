@@ -10,7 +10,9 @@ pub struct Point { pub v: f64, pub vr: f64, pub verdict: String, pub bulge: f64,
 pub struct Limit { pub points: Vec<Point>, pub status: String, pub note: Option<String>, pub limit: Option<f64>, pub spread: Option<f64> }
 #[derive(Clone, Debug, Default)]
 pub struct Summary { pub example: bool, pub id: String, pub name: String, pub search: bool, pub parent: Option<String>, pub created: f64, pub status: String, pub progress: f64, pub result: Option<Outcome>, pub limit: Option<Limit>, pub error: Option<String>, pub frames: usize, pub areal: f64, pub weight: f64, pub wall: f64, /// size of the run's folder on disk
-    pub bytes: u64, pub standoff: f64, pub dx: f64 }
+    pub bytes: u64, pub standoff: f64, pub dx: f64, /// armor from front to back with gaps, mm
+    pub thick: f64, /// most memory the calculation held, and memory of its data on the card
+    pub ram: u64, pub vram: u64 }
 
 #[derive(Default)] struct Now { queue: VecDeque<String>, cur: Option<String>, parent: Option<String>, child: Option<Child> }
 pub struct Store { pub dir: PathBuf, examples: PathBuf, now: Mutex<Now>, pub runs: Mutex<Vec<Summary>>, cache: Mutex<HashMap<String, (SystemTime, Meta)>>, sizes: Mutex<HashMap<String, (Option<SystemTime>, u64)>>, cfgs: Mutex<HashMap<String, Config>>, wake: Mutex<Option<egui::Context>> }
@@ -18,7 +20,11 @@ pub struct Store { pub dir: PathBuf, examples: PathBuf, now: Mutex<Now>, pub run
 fn now() -> f64 { SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs_f64() }
 fn json<T: for<'a> Deserialize<'a>>(p: &Path) -> Option<T> { for _ in 0..10 { match std::fs::read(p) { Ok(b) => match serde_json::from_slice(&b) { Ok(v) => return Some(v), Err(_) => std::thread::sleep(Duration::from_millis(15)) }, Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None, Err(_) => std::thread::sleep(Duration::from_millis(15)) } } None }
 
+fn thick(l: &[Layer]) -> f64 { l.iter().enumerate().map(|(i, l)| l.t + if i > 0 { l.gap } else { 0.0 }).sum() }
+
 impl Store {
+    /// the process that is calculating
+    pub fn solver(&self) -> Option<u32> { self.now.lock().unwrap().child.as_ref().map(Child::id) }
     pub fn open(dir: PathBuf, examples: PathBuf) -> Arc<Store> {
         let _ = std::fs::create_dir_all(&dir); let s = Arc::new(Store { dir, examples, now: Default::default(), runs: Default::default(), cache: Default::default(), sizes: Default::default(), cfgs: Default::default(), wake: Default::default() }); s.scan();
         let a = s.clone(); std::thread::spawn(move || a.work()); let a = s.clone(); std::thread::spawn(move || loop { std::thread::sleep(Duration::from_millis(700)); if a.scan() { if let Some(c) = &*a.wake.lock().unwrap() { c.request_repaint() } } }); s
@@ -27,7 +33,7 @@ impl Store {
     pub fn at(&self, id: &str) -> PathBuf { let d = self.dir.join(id); if d.exists() { d } else { self.examples.join(id) } }
     pub fn attach(&self, c: egui::Context) { *self.wake.lock().unwrap() = Some(c) }
     pub fn config(&self, id: &str) -> Option<Config> { if let Some(c) = self.cfgs.lock().unwrap().get(id) { return Some(c.clone()) } let c: Config = json(&self.at(id).join("config.json"))?; self.cfgs.lock().unwrap().insert(id.into(), c.clone()); Some(c) }
-    pub fn add(&self, cfg: &Config) -> Result<String> { let id = self.create(cfg.clone())?; self.runs.lock().unwrap().insert(0, Summary { id: id.clone(), name: cfg.name.clone(), search: cfg.kind == "limit", created: now(), status: "queued".into(), standoff: cfg.standoff, dx: cfg.dx, ..Default::default() }); self.now.lock().unwrap().queue.push_back(id.clone()); Ok(id) }
+    pub fn add(&self, cfg: &Config) -> Result<String> { let id = self.create(cfg.clone())?; self.runs.lock().unwrap().insert(0, Summary { id: id.clone(), name: cfg.name.clone(), search: cfg.kind == "limit", created: now(), status: "queued".into(), standoff: cfg.standoff, dx: cfg.dx, thick: thick(&cfg.layers), ..Default::default() }); self.now.lock().unwrap().queue.push_back(id.clone()); Ok(id) }
     fn create(&self, mut cfg: Config) -> Result<String> { let mut n = (now() * 1e6) as u64; let id = loop { let id = format!("{:010x}", (n ^ (n >> 13)).wrapping_mul(0x9E3779B97F4A7C15) >> 24 & 0xff_ffff_ffff); if !self.dir.join(&id).exists() { break id } n += 1 }; let d = self.dir.join(&id); std::fs::create_dir_all(&d)?; cfg.created = now(); std::fs::write(d.join("config.json"), serde_json::to_vec(&cfg)?)?; Ok(id) }
     pub fn busy(&self) -> bool { let n = self.now.lock().unwrap(); n.cur.is_some() || !n.queue.is_empty() }
     pub fn cancel(&self, id: &str) { let mut n = self.now.lock().unwrap(); let _ = std::fs::write(self.dir.join(id).join("cancel"), ""); if n.parent.as_deref() == Some(id) { if let Some(c) = &n.cur { let _ = std::fs::write(self.dir.join(c).join("cancel"), ""); } } n.queue.retain(|q| q != id) }
@@ -73,7 +79,7 @@ impl Store {
             let bytes = { let mut z = self.sizes.lock().unwrap(); match z.get(&id) { Some(q) if q.0 == tm && cur.as_deref() != Some(&id) => q.1, _ => { let n = std::fs::read_dir(&d).into_iter().flatten().flatten().filter_map(|f| f.metadata().ok()).filter(|m| m.is_file()).map(|m| m.len()).sum(); z.insert(id.clone(), (tm, n)); n } } };
             let limit: Option<Limit> = if c.kind == "limit" { json(&d.join("limit.json")) } else { None }; let error = std::fs::read_to_string(d.join("error.txt")).ok(); let live = cur.as_deref() == Some(&id) || par.as_deref() == Some(&id); let done = m.as_ref().is_some_and(|m| m.result.is_some());
             let st = if example && !done { "example" } else if error.is_some() { "error" } else if queue.contains(&id) { "queued" } else if live { "running" } else if done { "done" } else if d.join("cancel").exists() { "cancelled" } else if let Some(l) = &limit { if l.status == "running" { "interrupted" } else { &l.status } } else { "interrupted" }.to_string();
-            let m = m.unwrap_or_default(); out.push(Summary { bytes, example, id, name: c.name.clone(), search: c.kind == "limit", parent: c.parent.clone(), created: c.created, status: st, progress: m.progress, result: m.result, limit, error, frames: m.n, areal: m.areal, weight: m.weight, wall: m.wall, standoff: c.standoff, dx: c.dx });
+            let m = m.unwrap_or_default(); out.push(Summary { bytes, example, id, name: c.name.clone(), search: c.kind == "limit", parent: c.parent.clone(), created: c.created, status: st, progress: m.progress, result: m.result, limit, error, frames: m.n, areal: m.areal, weight: m.weight, wall: m.wall, standoff: c.standoff, dx: c.dx, thick: thick(&c.layers), ram: m.ram, vram: m.vram });
         }
         // a speed search takes the room and time of all its shots
         for i in 0..out.len() { if out[i].search { let id = out[i].id.clone(); let (b, w) = out.iter().filter(|q| q.parent.as_deref() == Some(&id)).fold((0, 0.0), |a, q| (a.0 + q.bytes, a.1 + q.wall)); out[i].bytes += b; out[i].wall = w } }

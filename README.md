@@ -9,11 +9,13 @@ You can change the bullet, every armor layer and every material.
 
 *A 7.62 mm bullet at 847 m/s going through hex alumina tiles backed by UHMWPE, cut open to show the inside.*
 
-- 38 bullet presets and 43 materials, all editable
+- 80 bullets (handgun, rifle, subsonic, armor piercing with steel, tungsten and carbide cores, shotgun, fragments) and 80 materials, all editable, with search and filters
 - Sheets of any size: rectangle, rounded, circle or hexagon, in one piece or as square, brick or hex tiles
 - Up to three shots, each with its own bullet, speed, angle and position
 - A search for the speed at which a bullet starts to go through
 - Color by material, speed, stress, strain, heat, damage or pressure; saves images and videos
+- A custom view with up to four panes, such as speed and damage at once, recorded together
+- Total thickness and weight of the armor at a glance, and live CPU, GPU and memory use
 
 **[Download the latest release](https://github.com/scifi316/ballistics-lab/releases/latest)** (Windows, includes seven calculated examples)
 
@@ -33,6 +35,9 @@ These are the examples that come with the app, recorded from its own window.
 <tr>
 <td width="50%" valign="top"><img src="docs/three.gif" alt="Three bullets hitting one sheet, one after the other" width="100%"><br><b>Three shots</b> on one sheet of UHMWPE backed with 7075 aluminum, each hitting what the last one left.</td>
 <td width="50%" valign="top"><img src="docs/playback.jpg" alt="The app playing back a finished run" width="100%"><br><b>The app:</b> settings on the left, playback and event timeline in the middle, results on the right.</td>
+</tr>
+<tr>
+<td colspan="2" valign="top"><img src="docs/custom.gif" alt="The same shot shown twice, colored by speed above and by damage below" width="100%"><br><b>Custom view:</b> speed above, damage below, saved as one video.</td>
 </tr>
 </table>
 
@@ -79,13 +84,14 @@ There is nothing to install. To remove it, delete the folder.
 
 1. Press **New simulation**. The scene is drawn as plain solid bodies while you build it; nothing is calculated yet.
 2. Choose a bullet on the left. Under **Edit shape and materials** you can change its size, mass, nose, cavity, jacket, core or hard insert. Its length follows from the mass.
-3. Choose an armor stack, or add your own layers: material, thickness, air gap, glue and tiles. Layers run from front to back.
+3. Choose an armor stack, or add your own layers: material, thickness, air gap, glue and tiles. Layers run from front to back. The card above them shows the total thickness, the weight and the share of each layer.
 4. Set the sheet's shape and size and how its edges are held, then drag the shot to where it should land. Set its speed and angle. **Add** gives you a second and third shot; each is fired once the panel has settled, or at a time you set.
 5. Pick the detail. Start with **Quick**, then repeat the interesting cases at **Standard** or **Fine**. If a result changes a lot between the two, trust neither.
 6. Press **Run simulation**. The bodies turn into particles and you can watch while it calculates.
 
 Setting tips:
 
+- **Number boxes**: click to type or drag sideways. Nothing changes until you press Enter or click elsewhere, Esc takes it back, and a number out of range turns red and shows the limits. Lengths also take inches, such as `1/8 in`.
 - **Gap to head** draws a line behind the armor; the result says if the bulge reaches it.
 - **Space behind** is how far the bulge may grow. If the result says "Not settled", raise it and run again.
 - Every shot is followed for at least 150 µs, so you also see what happens after the outcome is clear.
@@ -108,6 +114,10 @@ Scroll on the timeline to zoom, right-drag to move along it, double-click to see
 | Home, End | start or end |
 
 In the 3D view, drag to turn, scroll to zoom and right-drag to move.
+
+**Custom view** shows two to four panes of the same moment. Pick a layout under **Panes**, then choose for each pane a section, 3D view, x-ray or graph, and its color. It starts with speed and damage. **Save video** records all panes in one file, and your layout is kept for next time.
+
+The bar along the bottom shows if a simulation is working, with CPU and GPU use over the last two minutes, the memory this program takes and the graphics memory in use. Point at a figure for details. The result of each new run also lists the memory it needed.
 
 Runs are kept in `data\runs`. The run list shows how much storage each one uses and how long it took to calculate, with the total next to **Runs**; **Compare** shows the same as columns. Delete runs you no longer need from the app. Images and videos go to `exports` (MP4 if [ffmpeg](https://ffmpeg.org) is installed, otherwise AVI).
 
@@ -160,7 +170,7 @@ The finished program is `target/release/ballistics-lab.exe`. It needs none of th
   at full precision, not ray tests or low-precision matrix products. Memory is not short: 12 million particles take about 3 GB.
 - **Sheets, tiles, shots:** neighboring tiles never share a velocity field, so they can part and hit each other. Between shots the panel is damped to rest and loose pieces are removed; damage, dents and heat stay.
 - **Metals:** Johnson-Cook strength (strain, strain rate, heat), Johnson-Cook fracture, Mie-Grueneisen pressure, spall, melting.
-  Shear bands are about 0.1 mm wide, thinner than a grid cell, so damage is sped up in cells where softening from heat catches up with hardening.
+  Shear bands are about 0.1 mm wide, thinner than a grid cell, so damage is sped up in cells where softening from heat catches up with hardening. Titanium does without this: with it the model was far too weak in the tests below.
 - **Fiber laminates:** two fiber directions that turn and stretch with the material and break in tension, a weak matrix, softening with heat. Plies slide at a low stress and need energy to peel apart.
   The fiber failure strain scales with the square root of cell size, so the result does not depend on the grid.
 - **Ceramics:** Johnson-Holmquist 2, without its bulking term. **Foam:** crush plateau, then lock-up.
@@ -176,12 +186,15 @@ Speed at which the projectile starts to go through (speed range halved five time
 | 20 mm blunt steel, 12 mm Weldox 460E | 184.5 m/s | 186 (+1 %) | yes, shear band |
 | 36 mm steel disc, 10 mm 7075-T651 | 194 m/s | 207 (+6 %) | yes, shear band |
 | 36 mm steel disc, 5 mm 7075-T651 | 133 m/s | 164 (+23 %) | yes, shear band |
+| .30-06 M2 AP, 14.2 mm titanium Grade 5, at a 0.4 mm grid | 704.5 m/s | 690 (-2 %) | yes, no shear band term |
+| 14.7 mm blunt titanium rod, 112 g, 6.35 mm titanium Grade 5 | 138 to 185 m/s | 136 | yes, no shear band term |
+| 12.7 mm blunt titanium cylinder, 3.8 mm 2024-T3 | 189 m/s | 206 (+9 %) | no |
 | 9 mm FMJ, 2 mm steel sheet | 332 m/s | 325 (-2 %) | no |
 | 17 gr fragment, 4.1 mm UHMWPE | 565 m/s | 601 (+6 %) | yes, fiber strain |
 | 20 mm fragment, 10 mm UHMWPE | 394 m/s | 408 (+4 %) | yes, fiber strain |
 | 20 mm fragment, 20 mm UHMWPE | 620 m/s | 485 (-22 %) | no |
 
-All at a 0.8 mm grid. To repeat them, in PowerShell: `& ".\Ballistics Lab.exe" check limit w12,al10,al5,crs9,pe4,pe10,pe20 0.8 | Out-Host`
+All at a 0.8 mm grid unless noted. To repeat them, in PowerShell: `& ".\Ballistics Lab.exe" check limit w12,al10,al5,ti6,al38,crs9,pe4,pe10,pe20 0.8 | Out-Host`, and `ti14 0.4`
 The UHMWPE runs have 150 mm of room behind the panel. With less room, the app says "Not settled" when the bulge fills the space while the bullet is still moving fast.
 
 Back-face bulge of UHMWPE (`check bulge zhu,arl9,arlb 0.8`):
@@ -199,8 +212,9 @@ Also checked (`check physics`): momentum is conserved to 0.001 %, the pressure w
 
 - **Small UHMWPE tiles.** The bulge tests above used panels of 254 mm and up. In the model an 85 mm tile resting on a frame is dragged inward and bulges far more than a large sheet. That makes sense, but no test here confirms the amount.
 - **UHMWPE hit by the .44 Magnum.** All bulge tests are 9 mm or smaller.
-- **Titanium Grade 5.** The published fracture constants make thin titanium look brittle: 3.18 mm takes tens of joules from a 9 mm, against about 500 for 4130. Ignore thin Grade 5 results until there is a thin-sheet test to calibrate against.
-- Materials marked "unconfirmed" use constants quoted from memory; "estimate" means an engineering guess. That covers aramid, glass and carbon fiber, foam, gelatin, plastics and rubber. In particular the untuned laminates look weak.
+- **Thin titanium.** Version 1.0 made Grade 5 titanium up to 39 % too weak. Since 1.1 it is checked at 6.35 and 14.2 mm, but not on thinner sheet, and finer grids still make it somewhat weaker. Runs calculated with 1.0 keep their old result; run them again.
+- **Carbide cores and armor-piercing bullets.** Weights, speeds and core weights are published, other dimensions are estimated. None of these bullets except the .30-06 M2 AP is compared with a test here.
+- Materials marked "unconfirmed" use constants quoted from memory; "estimate" means an engineering guess. That covers aramid, glass and carbon fiber, foam, gelatin, plastics, rubber, wood, bone and many of the alloys. In particular the untuned laminates look weak.
 - Layers thinner than two or three grid cells bend only approximately. Glue strength is approximate.
 - Close calls: speeds can be off by 20 to 25 %, and a shot near the limit can flip with the grid.
 - Room temperature, flat panels, no clay or head behind.
@@ -209,13 +223,14 @@ Each material lists its source and whether it is published, scaled or an estimat
 
 Bulge: [Zhu et al. 2024](https://www.mdpi.com/2073-4360/16/10/1427); [US Army Research Laboratory report](https://www.govinfo.gov/content/pkg/GOVPUB-D101-PURL-gpo56808/pdf/GOVPUB-D101-PURL-gpo56808.pdf).
 Limits: Weldox 460E: Børvik et al. 2001 (limit quoted from memory, not re-read). 7075: [Jung, Lee and Hong 2019](https://pmc.ncbi.nlm.nih.gov/articles/PMC6747804).
+Titanium and 2024: [Fernández Silva et al. 2023](https://eprints.whiterose.ac.uk/id/eprint/205749/) for the M2 AP, FAA report DOT/FAA/AR-01/21 (2001) for the blunt projectiles.
 UHMWPE 4.1 mm: [Bian et al. 2024](https://pmc.ncbi.nlm.nih.gov/articles/PMC11548530/) (that test had gelatin behind it, this one air). UHMWPE 10 and 20 mm:
 [Nguyen et al. 2015](https://doi.org/10.1016/j.ijimpeng.2014.07.008), as quoted in a search extract. 9 mm on 2 mm steel: a [2022 study](https://www.degruyterbrill.com/document/doi/10.1515/mt-2022-0035/pdf) seen as a search extract, steel grade not known, run here as A36.
 
 ## Files
 
 `cuda/solver.cu` physics · `src/sim.rs` geometry, grid, stages · `src/record.rs` shot tracking, outcome, recording · `src/model.rs` settings and bullets · `src/sheet.rs` outlines, tiles, graded grid ·
-`src/app.rs`, `draw.rs`, `scene.rs`, `timeline.rs`, `player.rs`, `export.rs` the window · `src/store.rs` runs and queue · `src/checks.rs` the checks above · `assets` material and bullet library.
+`src/app.rs`, `view.rs`, `pick.rs`, `number.rs`, `draw.rs`, `scene.rs`, `timeline.rs`, `player.rs`, `export.rs` the window · `src/usage.rs` CPU, GPU and memory use · `src/store.rs` runs and queue · `src/checks.rs` the checks above · `assets` material and bullet library.
 
 ## Credits
 

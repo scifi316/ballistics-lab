@@ -58,12 +58,13 @@ impl Library {
 #[serde(default)]
 pub struct Bullet {
     pub name: String, pub group: String, pub nose: String, pub nose_len: f64, pub meplat: f64, pub boattail: f64, pub jacket_t: f64, pub base_jacket: bool, pub cav_d: f64, pub cav_depth: f64,
-    pub core: String, pub jacket: String, pub pen: String, pub pen_d: f64, pub pen_len: f64, pub pen_off: f64, pub pen_tip: f64, pub d: f64, pub mass: f64, pub v: f64, pub preset: String,
+    pub core: String, pub jacket: String, pub pen: String, pub pen_d: f64, pub pen_len: f64, pub pen_off: f64, pub pen_tip: f64, pub d: f64, pub mass: f64, pub v: f64, pub preset: String, /// where the figures come from
+    #[serde(skip_serializing_if = "String::is_empty")] pub source: String,
 }
 impl Default for Bullet {
     fn default() -> Self {
         Bullet { name: String::new(), group: String::new(), nose: "round".into(), nose_len: 0.7, meplat: 0.0, boattail: 0.0, jacket_t: 0.45, base_jacket: false, cav_d: 0.0, cav_depth: 0.0, core: "lead".into(), jacket: "jacket".into(),
-            pen: String::new(), pen_d: 0.0, pen_len: 0.0, pen_off: 0.0, pen_tip: 0.0, d: 9.02, mass: 8.035, v: 398.0, preset: String::new() }
+            pen: String::new(), pen_d: 0.0, pen_len: 0.0, pen_off: 0.0, pen_tip: 0.0, d: 9.02, mass: 8.035, v: 398.0, preset: String::new(), source: String::new() }
     }
 }
 impl Bullet {

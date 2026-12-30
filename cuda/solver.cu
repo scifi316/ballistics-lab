@@ -288,7 +288,7 @@ __global__ void k_stress(int n, Part p, Grid g, float dt, const float2* dv, floa
                     const float hard = mt.B * mt.n * en / e0 * tf, therm = (mt.A + mt.B * en) * mt.m * powf(ts, mt.m - 1) / (mt.Tm - 293) * .9f * Yl / (mt.rho * mt.cp);
                     loc = 1 + (fmaxf(2 * hl / mt.asb, 1) - 1) * fminf(therm / fmaxf(hard, 1e-6f), 1) * clampf(1 - 3 * tri, 0, 1);
                 }
-                D += loc * dep / clampf(ef, .02f, 50);
+                D += loc * dep / clampf(ef, mt.D2 > 0 ? fminf(.02f, mt.D2) : .02f, 50); // carbide fails at far less than 2 %
             }
             if (D >= 1 || press < -mt.spall) { fail = true; D = 1; Yl = 0; }
         }
@@ -407,9 +407,10 @@ static bool bad(cudaError_t e) { if (e == cudaSuccess) return false; snprintf(ms
 #define TRY(x) do { if (bad(x)) return 1; } while (0)
 #define RUN(k, count, ...) do { const int n_ = (int)(count); if (n_ > 0) { k<<<(n_ + 255) / 256, 256>>>(n_, __VA_ARGS__); TRY(cudaGetLastError()); } } while (0)
 
+static size_t held = 0, most = 0; // graphics memory taken for data: now, and at most
 struct Buf { void* p = nullptr; size_t cap = 0;
-    int need(size_t b, double slack = 1) { if (b <= cap) return 0; if (p) cudaFree(p); p = nullptr; cap = 0; b = (size_t)(b * slack); if (bad(cudaMalloc(&p, b))) return 1; cap = b; return 0; }
-    ~Buf() { if (p) cudaFree(p); } };
+    int need(size_t b, double slack = 1) { if (b <= cap) return 0; if (p) cudaFree(p); p = nullptr; held -= cap; cap = 0; b = (size_t)(b * slack); if (bad(cudaMalloc(&p, b))) return 1; cap = b; held += b; if (held > most) most = held; return 0; }
+    ~Buf() { if (p) cudaFree(p); held -= cap; } };
 
 struct Solver {
     int n = 0, live = 0, na = 0, nc = 0, nm = 0, nbond = 0; float dt = 0; Grid g{}; Part p{};
@@ -417,6 +418,7 @@ struct Solver {
     float* scratch = nullptr;
 };
 extern "C" const char* bl_error() { return msg; }
+extern "C" size_t bl_held() { return most; }
 API bl_device(char* name, int cap, size_t* free_, size_t* total) { cudaDeviceProp d; TRY(cudaGetDeviceProperties(&d, 0)); snprintf(name, cap, "%s", d.name); TRY(cudaMemGetInfo(free_, total)); return 0; }
 extern "C" Solver* bl_new() { return new Solver; }
 extern "C" void bl_free(Solver* s) { cudaDeviceSynchronize(); delete s; }

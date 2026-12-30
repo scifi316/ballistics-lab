@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! Ballistics Lab: 3D particle simulation of bullets against armor.
-mod app; mod checks; mod draw; mod export; mod gpu; mod model; mod player; mod record; mod scene; mod sheet; mod sim; mod store; mod timeline;
+mod app; mod checks; mod draw; mod export; mod gpu; mod model; mod number; mod pick; mod player; mod record; mod scene; mod sheet; mod sim; mod store; mod timeline; mod usage; mod view;
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 

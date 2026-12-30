@@ -30,7 +30,7 @@ pub struct Grid { pub k: [Vec<f64>; 3], pub nf: usize, pub dx: f64, pub sx: i32,
 #[repr(C)] pub struct Pack { pub ext: [f32; 3], pub vtop: f32 }
 
 extern "C" {
-    fn bl_error() -> *const c_char;
+    fn bl_error() -> *const c_char; fn bl_held() -> usize;
     fn bl_device(name: *mut c_char, cap: c_int, free: *mut usize, total: *mut usize) -> c_int;
     fn bl_new() -> *mut c_void; fn bl_free(s: *mut c_void); fn bl_sync() -> c_int;
     fn bl_mats(s: *mut c_void, m: *const Mat, n: c_int) -> c_int;
@@ -50,6 +50,8 @@ extern "C" {
 }
 fn ok(r: c_int) -> Result<()> { if r == 0 { Ok(()) } else { Err(anyhow!("Graphics card: {}", unsafe { CStr::from_ptr(bl_error()) }.to_string_lossy())) } }
 
+/// most graphics memory this process has held for its data
+pub fn held() -> u64 { unsafe { bl_held() as u64 } }
 /// name, free bytes, total bytes
 pub fn device() -> Result<(String, usize, usize)> { let mut b = [0 as c_char; 128]; let (mut f, mut t) = (0, 0); unsafe { ok(bl_device(b.as_mut_ptr(), 128, &mut f, &mut t))?; Ok((CStr::from_ptr(b.as_ptr()).to_string_lossy().into(), f, t)) } }
 
