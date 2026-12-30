@@ -61,7 +61,8 @@ impl Setup {
         let ext = |i: usize, sym: bool, a: f64| (fine.iter().map(|f| f[i].0).fold(-a, f64::min) * (!sym as u8 as f64), fine.iter().map(|f| f[i].1).fold(a, f64::max)); let (ax, ay) = (ext(0, symx, half.0), ext(1, symy, half.1));
         let mut knots: Vec<(Vec<f64>, Vec<f64>)> = (0..=*stage_of.last().unwrap()).map(|q| { let f = |i: usize| -> Vec<(f64, f64)> { fine.iter().zip(&stage_of).filter(|x| *x.1 == q).map(|x| x.0[i]).collect() }; (sheet::axis(ax.0, ax.1, &f(0), dx, symx), sheet::axis(ay.0, ay.1, &f(1), dx, symy)) }).collect();
         let (ox, oy) = knots.iter().fold((f64::MIN, f64::MIN), |o, k| (o.0.max(-k.0[0]), o.1.max(-k.1[0]))); for k in &mut knots { k.0.iter_mut().for_each(|x| *x += ox); k.1.iter_mut().for_each(|y| *y += oy) }
-        let front = 5.0 * dx + zmin + 4.0; let nz = ((front + thick + cfg.behind + 5.0 * dx) / dx / 4.0).ceil() as usize * 4; let kz: Vec<f64> = (0..=nz).map(|i| i as f64 * dx).collect();
+        let front = 5.0 * dx + zmin + 4.0; // room behind for a bullet that goes through, so that it stays in the picture
+        let room = cfg.behind.max((shots.iter().map(|s| s.v).fold(0.0, f64::max) * cfg.least * 0.8).min(150.0)); let nz = ((front + thick + room + 5.0 * dx) / dx / 4.0).ceil() as usize * 4; let kz: Vec<f64> = (0..=nz).map(|i| i as f64 * dx).collect();
         // layer groups repeat every three layers; tiles of one layer get separate fields by colour
         let ng = layers.len().min(3); let mut c = vec![1; ng]; for (i, l) in layers.iter().enumerate() { c[i % 3] = c[i % 3].max(sheet::colours(l.tiled())) }
         let mut base = vec![]; let mut grp = vec![0]; for (g, &n) in c.iter().enumerate() { base.push(grp.len()); grp.extend(vec![g as i32 + 1; n]) }

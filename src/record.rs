@@ -66,9 +66,11 @@ impl Track {
         let ntorn: f64 = (0..b.area.len()).filter(|&i| n.torn[i] && self.near[i]).map(|i| b.area[i]).sum::<f64>() * s.sym(); let new = ntorn - self.torn0; let live = |g: &dyn Fn(&[f64; 3]) -> f64| -> Vec<f64> { n.x.iter().zip(n.alive).filter(|x| *x.1).map(|x| g(x.0)).collect() };
         let mut zs = live(&|p| p[2]); let tip = if zs.is_empty() { s.ext[2] } else { quantile(&mut zs, 0.98) }; let lost = 1.0 - ws / q.mass.iter().sum::<f64>(); let mut holed = new > 0.2 * std::f64::consts::PI * self.d * self.d / 4.0;
         if self.t0.is_none() { self.t0 = Some(n.t); self.peak = bulge; self.bulge0 = bulge; self.peak_t = n.t; self.torn0 = ntorn; holed = false }
-        let new = ntorn - self.torn0; let el = n.t - self.t0.unwrap(); self.depth = self.depth.max(tip - s.front); if bulge > self.peak + 0.05 { self.peak = bulge; self.peak_t = n.t }
+        let new = ntorn - self.torn0; let el = n.t - self.t0.unwrap(); self.depth = self.depth.max(tip - s.front); let shut = self.over || self.verdict == Some("perforated"); if !shut && bulge > self.peak + 0.05 { self.peak = bulge; self.peak_t = n.t }
         let c = [0, 1].map(|i| if [s.symx, s.symy][i] { [s.ox, s.oy][i] } else { w.iter().zip(n.x).map(|(w, x)| w * x[i]).sum::<f64>() / ws }); let mut rs = live(&|p| (p[0] - c[0]).hypot(p[1] - c[1])); let dia = if rs.is_empty() { 0.0 } else { 2.0 * quantile(&mut rs, 0.97) };
-        self.last = Frame { v: sp * 1e3, vz: vz * 1e3, bulge, torn: new.max(0.0), tip: tip - s.front, lost, vpanel: vr * 1e3, dia, ..Default::default() }; if self.verdict.is_some() { return }
+        let prev = std::mem::take(&mut self.last); self.last = Frame { v: sp * 1e3, vz: vz * 1e3, bulge, torn: new.max(0.0), tip: tip - s.front, lost, vpanel: vr * 1e3, dia, ..Default::default() };
+        if lost > 0.5 && self.verdict.is_some() { let k = &prev; self.last.v = k.v; self.last.vz = k.vz; self.last.tip = k.tip; self.last.dia = k.dia } // most of the bullet has left the picture: keep its last values
+        if shut { return }
         let (v0, rel) = (q.v, vz - vr);
         let mut z = if holed && rel > 0.012 && (half_mass.min(tip - 15.0) > s.back + (self.peak * 0.3).max(3.0) + 15.0 || lost > 0.3) { Some("perforated") }
             else if !holed && bulge > behind - 4.0 { self.over = true; Some("stopped") } // the bulge fills the space behind
@@ -78,6 +80,8 @@ impl Track {
             else if q.ang > 0.3 && vz < 0.15 * sp && sp > 0.3 * v0 && el > 80.0 { Some("deflected") }
             else if el >= tmax - 1e-6 { self.timeout = n.t - self.peak_t < 20.0; Some(if holed && tip > s.back && rel > 0.02 { "perforated" } else { "stopped" }) } else { None };
         if z == Some("stopped") && holed { z = Some("cracked") }
+        // a caught bullet can still tear or push through the back later on; nothing else changes an outcome
+        if let Some(o) = self.verdict { if !(o == "stopped" && matches!(z, Some("cracked") | Some("perforated")) || o == "cracked" && z == Some("perforated")) { return } }
         if z.is_some() { self.verdict = z; self.vend = sp * 1e3; self.end = n.t; self.fin = (if z == Some("perforated") { vz * 1e3 } else { 0.0 }, new.max(0.0), dia, lost) }
     }
     fn result(&self, s: &Setup) -> ShotResult {
@@ -167,7 +171,7 @@ pub fn simulate(cfg: &Config, lib: &Library, out: Option<&Path>, stop: &dyn Fn()
         while fired < ns {
             if !auto[fired] || fired == 0 { if sim.t < nxt[fired].unwrap() - 1e-6 { break } }
             else {
-                if tracks[..fired].iter().any(|t| t.verdict.is_none()) { break }
+                if tracks[..fired].iter().any(|t| t.verdict.is_none() || sim.t - t.t0.unwrap() < cfg.least - 1e-6) { break }
                 sim.settle(24.0, sim.s.back + tracks[..fired].iter().map(|t| t.peak).fold(0.0, f64::max) + 3.0)?; let q = sim.s.stage_of[fired];
                 if q != sim.stage { sim.refine(q)?; back = Back::new(&sim); for t in &mut tracks { t.masks(&back, lim) } if out.is_some() { rest = prepare(&sim, &mut meta)? } else { meta.particles = sim.n } }
             }
@@ -184,10 +188,11 @@ pub fn simulate(cfg: &Config, lib: &Library, out: Option<&Path>, stop: &dyn Fn()
         if let Some(w) = &mut writer { let (p, x) = w.buffers(rest.len() * 6, nm * iw * ih)?; let e = &sim.s.ext; let ev = g.frame(&Pack { ext: [e[0] as f32, e[1] as f32, e[2] as f32], vtop: vtop as f32 }, &p, nm, iw, ih, rx0, px, sim.s.symx, sim.s.ox, (1 + sim.s.symy as u8) as f64 / 40.0, &x)?; w.send(Job { fr: meta.frames.len(), ev, p, x, rest: rest.clone() })? }
         if let Some(p) = &mut probe { p(&sim, &rec) } meta.frames.push(rec); meta.wall = (clock.elapsed().as_secs_f64() * 10.0).round() / 10.0; meta.cells = sim.blocks * 64;
         let done = tracks.iter().filter(|t| t.verdict.is_some()).count(); let cur = if fired > 0 && tracks[fired - 1].verdict.is_none() { ((sim.t - tracks[fired - 1].t0.unwrap()) / cfg.tmax).min(1.0) } else { 0.0 }; meta.progress = ((done as f64 + cur) / ns as f64).min(1.0);
-        if stop() { cancelled = done < ns; break } if done == ns && !(cfg.full && sim.t < cfg.tmax) { break }
+        if stop() { cancelled = done < ns; break } if done == ns && !(cfg.full && sim.t < cfg.tmax) && sim.t - tracks[ns - 1].t0.unwrap() >= cfg.least - 1e-6 { break }
         if let Some(w) = &writer { save(&meta, w.ready())? } sim.step(if sim.t < close { nsub / often } else { nsub })?;
     }
-    let f = meta.frames.last().unwrap().clone(); let r: Vec<ShotResult> = tracks.iter().map(|t| t.result(&sim.s)).collect(); let rank = |v: &str| RANK.iter().position(|q| *q == v).unwrap(); let mut worst = if cancelled { r[0].clone() } else { r.iter().min_by_key(|q| rank(&q.verdict)).unwrap().clone() }; let kept = 1.0 - worst.lost;
+    // energy shares: at the end, or when the last bullet went through, before it leaves the picture
+    let gone = tracks[ns - 1].verdict == Some("perforated"); let f = meta.frames.iter().find(|f| gone && f.t >= tracks[ns - 1].end - 1e-3).or(meta.frames.last()).unwrap().clone(); let r: Vec<ShotResult> = tracks.iter().map(|t| t.result(&sim.s)).collect(); let rank = |v: &str| RANK.iter().position(|q| *q == v).unwrap(); let mut worst = if cancelled { r[0].clone() } else { r.iter().min_by_key(|q| rank(&q.verdict)).unwrap().clone() }; let kept = 1.0 - worst.lost;
     let top = r.iter().max_by(|a, b| a.bulge.total_cmp(&b.bulge)).unwrap(); if cancelled { worst.verdict = "cancelled".into() } worst.vr = r.iter().map(|q| q.vr).fold(0.0, f64::max); worst.bulge = top.bulge; worst.bulge_t = top.bulge_t; worst.over = r.iter().any(|q| q.over); worst.vend = r.iter().filter(|q| q.over).map(|q| q.vend).fold(worst.vend, f64::max); worst.timeout = r.iter().any(|q| q.timeout); worst.e0 = esum;
     meta.result = Some(Outcome { worst, travel: f.travel, kept, shots: r, energy: Energy { bullet_ke: f.ke, armor_ke: f.kea, bullet_work: f.wb, armor_work: f.wa, other: esum - f.ke - f.kea - f.wb - f.wa } });
     if let Some(w) = &mut writer { w.finish()? } meta.status = "done".into(); meta.progress = 1.0; meta.wall = (clock.elapsed().as_secs_f64() * 10.0).round() / 10.0; save(&meta, meta.frames.len())?; Ok(meta)

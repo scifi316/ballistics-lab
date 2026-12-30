@@ -35,10 +35,10 @@ Times on an RTX 3090 Ti with nothing else using the card:
 
 | Example | Grid | Particles | Time | Recording |
 |---|---|---|---|---|
-| .44 Magnum on AR500, 100 mm sheet | 0.4 mm | 0.7 million | 4 s | 57 MB |
-| 7.62 mm through hex tiles, 130 mm sheet | 0.45 mm | 1.9 million | 7 s | 41 MB |
-| 9 mm on UHMWPE, 150 mm sheet | 0.4 mm | 1.9 million | 29 s | 131 MB |
-| Three shots, 160 x 120 mm sheet | 0.7 mm | 3.9 million | 42 s | 288 MB |
+| .44 Magnum on AR500, 100 mm sheet | 0.4 mm | 0.7 million | 4 s | 53 MB |
+| 7.62 mm through hex tiles, 130 mm sheet | 0.45 mm | 1.9 million | 11 s | 57 MB |
+| 9 mm on UHMWPE, 150 mm sheet | 0.4 mm | 1.9 million | 29 s | 125 MB |
+| Three shots, 160 x 120 mm sheet | 0.7 mm | 3.9 million | 42 s | 282 MB |
 
 To keep runs short on a smaller card: use the Draft or Quick grid, a smaller sheet, and straight-on shots at the center. Those are symmetric, so only a quarter has to be calculated. Games and other heavy programs on the same card can slow a run several times over.
 
@@ -67,6 +67,7 @@ Setting tips:
 
 - **Gap to head** draws a line behind the armor; the result says if the bulge reaches it.
 - **Space behind** is how far the bulge may grow. If the result says "Not settled", raise it and run again.
+- Every shot is followed for at least 150 µs, so you also see what happens after the outcome is clear.
 - **Longest time per shot**: if the bulge was still growing when time ran out, raise it. Metal needs 100 to 250 µs, large UHMWPE sheets 400 to 800.
 - **Find ballistic limit** fires at several speeds and closes in on where the bullet starts to go through.
 - Changing anything while you look at a finished run starts a new simulation based on it.
@@ -99,8 +100,8 @@ Runs are kept in `data\runs`. The run list shows how much storage each one uses 
 | 2. .44 Magnum hollow point, 436 m/s, on 1/8 in AR500 | Stopped, 9.5 mm bulge |
 | 3. 9 mm FMJ, 448 m/s, on 1/8 in mild steel | Went through, 174 m/s left |
 | 4. 9 mm FMJ, 398 m/s, at 45° on 1/8 in AR500 | Deflected |
-| 5. Three 9 mm shots on UHMWPE backed with 7075 aluminum | All stopped, 15 to 20 mm bulge |
-| 6. 7.62 mm M80, 847 m/s, on hex alumina tiles and UHMWPE | Went through, 451 m/s left |
+| 5. Three 9 mm shots on UHMWPE backed with 7075 aluminum | All stopped, 15 to 21 mm bulge |
+| 6. 7.62 mm M80, 847 m/s, on hex alumina tiles and UHMWPE | Went through, 450 m/s left |
 | 7. Published test: 20 mm steel cylinder, 200 m/s, on 12 mm Weldox 460E | Went through, 70 m/s left; the published limit is 184.5 m/s |
 
 The release has them already calculated. In the source code they are settings only (`examples/*/config.json`), which open in the app ready to run.

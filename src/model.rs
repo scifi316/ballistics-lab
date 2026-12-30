@@ -151,6 +151,8 @@ pub struct Config {
     pub solid: f64,
     /// frames are recorded this many times as often in the first 40 us after a shot is fired
     pub impact: f64,
+    /// every shot is followed for at least this long, us, to show what happens after the outcome is clear
+    pub least: f64,
     #[serde(skip_serializing_if = "Option::is_none")] pub parent: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")] pub vlo: Option<f64>, #[serde(skip_serializing_if = "Option::is_none")] pub vhi: Option<f64>, #[serde(skip_serializing_if = "Option::is_none")] pub steps: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")] pub cfl: Option<f64>, #[serde(skip_serializing_if = "Option::is_none")] pub fine: Option<f64>, pub full: bool, pub nosym: bool,
@@ -160,7 +162,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Config { name: String::new(), kind: "run".into(), dx: 0.4, edge: "frame".into(), standoff: 0.0, behind: 60.0, tmax: 400.0, interval: 4.0, friction: 0.15, bullet: Bullet::default(), layers: vec![], sheet: None, shots: vec![], v: 0.0,
-            materials: BTreeMap::new(), created: 0.0, staged: true, solid: 0.5, impact: 1.0, parent: None, vlo: None, vhi: None, steps: None, cfl: None, fine: None, full: false, nosym: false, panel: None, angle: None, offset: None, yaw: None }
+            materials: BTreeMap::new(), created: 0.0, staged: true, solid: 0.5, impact: 1.0, least: 150.0, parent: None, vlo: None, vhi: None, steps: None, cfl: None, fine: None, full: false, nosym: false, panel: None, angle: None, offset: None, yaw: None }
     }
 }
 impl Config {
