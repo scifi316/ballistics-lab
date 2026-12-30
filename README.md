@@ -145,7 +145,7 @@ In the 3D view, drag to turn, scroll to zoom and right-drag to move.
 - the bullet cut open, with its size, weight, speed and energy
 - the armor stack to scale, with the thickness of each layer and what is happening to it right now: intact, under load, straining, denting, plies separating, cracking, tearing, crushed or broken through
 - a timeline with all events
-- the last part in slow motion, then the result
+- the last part in slow motion, then the result for 4 seconds; the **...** button next to **Save video** changes both
 
 The state of a layer is worked out from the particles around the impact. It needs a recording made with version 1.0 or later. **Save image** saves the current moment in the same layout. Both go to `exports`: MP4 if [ffmpeg](https://ffmpeg.org) is installed, otherwise a much larger AVI.
 

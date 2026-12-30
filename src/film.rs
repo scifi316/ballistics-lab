@@ -11,11 +11,14 @@ pub struct Shown { pub pic: Arc<Picture>, pub key: (String, usize), pub at: usiz
 /// one picture of the film: simulated time, and how far the result has faded in
 #[derive(Clone, Copy)] pub struct Cel { pub t: f64, pub end: f32, pub hold: u32 }
 const FPS: f64 = 30.;
-/// Times to show. The last part runs slower, then the final picture stays with the result.
-pub fn cels(end: f64, speed: f64) -> Vec<Cel> {
-    let slow = (end * 0.22).clamp(end.min(12.), 80.); let mut v = vec![]; let mut t = 0.; while t < end { v.push(Cel { t, end: 0., hold: 1 }); let k = ((end - t) / slow).min(1.); t += speed / FPS * (0.35 + 0.65 * k * k * (3. - 2. * k)) } v.push(Cel { t: end, end: 0., hold: 15 });
-    for i in 1..=12 { v.push(Cel { t: end, end: i as f32 / 12., hold: 1 }) } v.last_mut().unwrap().hold = 150; v
+/// Times to show. The last part slows down to `last` times the speed, then the final picture stays for `stay` seconds, most of it with the result.
+pub fn cels(end: f64, speed: f64, last: f64, stay: f64) -> Vec<Cel> {
+    let slow = (end * 0.22).clamp(end.min(12.), 80.); let mut v = vec![]; let mut t = 0.; while t < end { v.push(Cel { t, end: 0., hold: 1 }); let k = ((end - t) / slow).min(1.); t += speed / FPS * (last + (1. - last) * k * k * (3. - 2. * k)) }
+    let n = (stay * FPS).round() as u32; if n < 30 { v.push(Cel { t: end, end: 0., hold: n.max(1) }); return v } // too short to read a result
+    v.push(Cel { t: end, end: 0., hold: 12 }); for i in 1..=10 { v.push(Cel { t: end, end: i as f32 / 10., hold: 1 }) } v.last_mut().unwrap().hold = n - 21; v
 }
+/// length of a video in seconds
+pub fn length(c: &[Cel]) -> f64 { c.iter().map(|c| c.hold as f64).sum::<f64>() / FPS }
 
 /// off-screen canvas; sizes in points, `ppp` pixels per point
 struct Canvas { ctx: Context, painter: eframe::egui_glow::Painter, many: glow::Framebuffer, one: glow::Framebuffer, tex: glow::Texture, rb: glow::Renderbuffer, px: [i32; 2], ppp: f32 }
@@ -59,7 +62,7 @@ impl App {
         let (Some(p), Some(gl)) = (&mut self.play, self.gl.clone()) else { return Err("Nothing to save".into()) }; p.playing = false; let m = p.meta.clone(); let name = self.store.runs.lock().unwrap().iter().find(|r| r.id == p.id).map_or("run".into(), |r| r.name.clone()); let mut cfg = self.store.config(&p.id).ok_or("The run's settings are missing")?; cfg.normalize();
         // at least 860 lines for every pane, also with three above each other
         let rows = match self.view { View::Both => 2, View::Custom => match self.page.layout { Split::One | Split::Side => 1, Split::Rows => 3, _ => 2 }, _ => 1 }; let size = if rows == 3 { vec2(1440., 1500.) } else { vec2(1920., 1080.) };
-        let cels = if video { cels(m.frames.last().unwrap().t, self.speed) } else { vec![Cel { t: m.frames[p.at].t, end: 0., hold: 1 }] }; let canvas = Canvas::new(&gl, size, 2.)?; let dir = self.user.parent().and_then(|d| d.parent()).unwrap_or(std::path::Path::new(".")).join("exports"); let (path, sink) = Sink::new(dir, &name, video, canvas.px.map(|v| v as usize), FPS).map_err(|e| e.to_string())?;
+        let cels = if video { cels(m.frames.last().unwrap().t, self.speed, ENDINGS[self.page.ending].1, self.page.result) } else { vec![Cel { t: m.frames[p.at].t, end: 0., hold: 1 }] }; let canvas = Canvas::new(&gl, size, 2.)?; let dir = self.user.parent().and_then(|d| d.parent()).unwrap_or(std::path::Path::new(".")).join("exports"); let (path, sink) = Sink::new(dir, &name, video, canvas.px.map(|v| v as usize), FPS).map_err(|e| e.to_string())?;
         let (tx, frames) = mpsc::sync_channel(5); let (d, stat, first, meta) = (p.folder().to_path_buf(), p.stat.clone(), if video { 0 } else { p.at }, m.clone()); let last = if video { m.frames.len() } else { p.at + 1 }; std::thread::spawn(move || for i in first..last { let r = Player::frame(&d, &meta, &stat, i).map(|f| (i, Arc::new(f))).map_err(|e| e.to_string()); if tx.send(r).is_err() { return } });
         let (out, rx) = mpsc::sync_channel::<(Vec<u8>, u32)>(3); let writer = std::thread::spawn(move || { let mut s = sink; for (b, n) in rx { s.add(&b, n).map_err(|e| e.to_string())? } s.finish().map_err(|e| e.to_string()) });
         let rho = |b: &Bullet| { let r = |k: &str| cfg.materials.get(k).or(self.lib.mat(k)).map_or(1., |m| m.get("rho")); b.length([r(&b.core), r(&b.jacket), r(if b.pen.is_empty() { &b.core } else { &b.pen })]).unwrap_or(b.d * 2.) };
@@ -149,6 +152,11 @@ impl App {
 pub fn head_text(h: &crate::record::HeadResult) -> (String, Color32) { if h.through { ("bullet went through it".into(), RED) } else if h.broken { (if h.depth > 0. { format!("skin broken, {:.0} mm deep", h.depth) } else { "skin broken by the armor".into() }, RED) } else if h.touched { (format!("pushed in {:.1} mm, skin intact", h.dent), AMBER) } else { ("not touched".into(), GREEN) } }
 
 #[cfg(test)] mod tests {
-    /// time never runs backwards, the end is reached, and the last moments run slower
-    #[test] fn plan() { for (t, v) in [(150., 80.), (400., 80.), (30., 200.), (2000., 500.)] { let c = super::cels(t, v); let run = c.len() - 13; assert!(c.windows(2).all(|w| w[1].t >= w[0].t)); assert_eq!(c.last().unwrap().t, t); if run > 20 { assert!(c[run - 1].t - c[run - 2].t < 0.6 * (c[1].t - c[0].t)) } } }
+    /// time never runs backwards, the end is reached, the last moments run slower, and the result stays as long as asked
+    #[test] fn plan() {
+        for (t, v) in [(150., 80.), (400., 80.), (30., 200.), (2000., 500.)] { for (last, stay) in [(1., 4.), (0.6, 0.), (0.35, 4.), (0.15, 10.)] {
+            let c = super::cels(t, v, last, stay); let run = c.iter().filter(|c| c.t < t).count(); assert!(c.windows(2).all(|w| w[1].t >= w[0].t)); assert_eq!(c.last().unwrap().t, t); assert_eq!(c.last().unwrap().end, if stay >= 1. { 1. } else { 0. });
+            assert!((super::length(&c[run..]) - stay).abs() < 0.04); if run > 20 { let (a, b) = (c[1].t - c[0].t, c[run - 1].t - c[run - 2].t); assert!(if last == 1. { (a - b).abs() < 1e-6 } else { b < (last + 0.15) * a }) }
+        } }
+    }
 }

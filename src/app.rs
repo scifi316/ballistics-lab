@@ -1,5 +1,5 @@
 //! The window: editors on the left, playback in the middle, runs and results on the right.
-use crate::{draw::{self, mul, Backdrop, Points, Solids, XrayView, RAMP_RGB}, model::*, number::{self, Num}, pick, scene::{self, Bodies}, timeline::{self, Event as Mark, Step, Zoom}, player::Player, record::Outcome, sheet::tile_at, sim::{Plan, Setup}, store::*, usage::{self, Usage}, view::{Back, Kind, Layout as Split, Page, Pane, COLORS}};
+use crate::{draw::{self, mul, Backdrop, Points, Solids, XrayView, RAMP_RGB}, model::*, number::{self, Num}, pick, scene::{self, Bodies}, timeline::{self, Event as Mark, Step, Zoom}, player::Player, record::Outcome, sheet::tile_at, sim::{Plan, Setup}, store::*, usage::{self, Usage}, view::{Back, ENDINGS, Kind, Layout as Split, Page, Pane, COLORS}};
 use eframe::egui::{self, *};
 #[path = "runs.rs"] mod runs; use runs::{Filter, Manage};
 #[path = "film.rs"] mod film; use film::{head_text, Film, Shown};
@@ -381,10 +381,19 @@ impl App {
             if ui.add_sized([56., 26.], Button::new(if on { "Pause" } else { "Play" })).on_hover_text("Space").clicked() { self.toggle() }
             if b(ui, "+1", "One step ahead (Right arrow)") { self.go(1) } if b(ui, "+10", "Ten steps ahead (Ctrl+Right)") { self.go(10) } if b(ui, "⏭", "Next event (Down arrow)") { self.go_event(true) }
             ui.label(dim(" Step")); let o = [Step::Frame, Step::Us(1.), Step::Us(2.), Step::Us(5.), Step::Us(10.), Step::Us(25.), Step::Us(100.)]; let name = |s: Step| match s { Step::Frame => "1 frame".to_string(), Step::Us(u) => format!("{u:.0} µs") }; ComboBox::from_id_salt("step").width(72.).height(320.).selected_text(name(self.step)).show_ui(ui, |ui| for s in o { ui.selectable_value(&mut self.step, s, name(s)); }).response.on_hover_text("What one step means. Shift steps 5 at a time, Ctrl 10, both 50.");
-            let mut v = t; let id = ui.make_persistent_id("time"); let last = self.play.as_ref().map_or(1., |p| p.meta.frames.last().unwrap().t); if Num::new(&mut v, 0.0..=last).speed(0.5).decimals(1).unit(" µs").width(74.).show(ui, id) { if let Some(p) = &mut self.play { p.playing = false; p.seek(timeline::nearest(&p.meta.frames, v)) } } ui.label(dim(format!("{} of {n}", at + 1))).on_hover_text("Frame");
+            let mut v = t; let id = ui.make_persistent_id("time"); let last = self.play.as_ref().map_or(1., |p| p.meta.frames.last().unwrap().t); if Num::new(&mut v, 0.0..=last).speed(0.5).decimals(1).unit(" µs").width(74.).show(ui, id) { if let Some(p) = &mut self.play { p.playing = false; p.seek(timeline::nearest(&p.meta.frames, v)) } } if ui.available_width() > 480. { ui.label(dim(format!("{} of {n}", at + 1))).on_hover_text("Frame"); }
             let mut to = None; ui.menu_button("Events", |ui| { ui.set_min_width(300.); for e in &self.marks { ui.horizontal(|ui| { ui.add_sized([62., 18.], Label::new(dim(format!("{:.1} µs", e.t)))); if ui.link(RichText::new(&e.text).color(e.kind.color())).clicked() { to = Some(e.at); ui.close_menu() } }); } }); if let (Some(i), Some(p)) = (to, &mut self.play) { p.playing = false; p.seek(i) }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| { video = ui.button("Save video").on_hover_text("The whole run at this playback speed, in 4K, with the bullet, the state of every layer, a timeline and the result").clicked(); shot = ui.button("Save image").on_hover_text("This moment, laid out like the video").clicked(); let id = ui.make_persistent_id("rate"); Num::new(&mut self.speed, 1.0..=1000.).decimals(0).unit(" µs/s").width(80.).tip("Playback speed, simulated microseconds per second. ").show(ui, id); }); });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| { self.video_options(ui); video = ui.button("Save video").on_hover_text("The whole run at this playback speed, in 4K, with the bullet, the state of every layer, a timeline and the result").clicked(); shot = ui.button("Save image").on_hover_text("This moment, laid out like the video").clicked(); let id = ui.make_persistent_id("rate"); Num::new(&mut self.speed, 1.0..=1000.).decimals(0).unit(" µs/s").width(72.).tip("Playback speed, simulated microseconds per second. ").show(ui, id); }); });
         if shot || video { self.export(video) }
+    }
+    /// how a video ends; kept for the next start
+    fn video_options(&mut self, ui: &mut Ui) {
+        let was = (self.page.ending, self.page.result); let end = self.play.as_ref().map_or(0., |p| p.meta.frames.last().unwrap().t);
+        ui.menu_button("...", |ui| { ui.set_min_width(300.); ui.label(RichText::new("Video").heading()); grid(ui, "video options", |ui| {
+            ui.label(dim("Slow ending")).on_hover_text("How much the last fifth of the run slows down"); ui.horizontal(|ui| { ui.spacing_mut().item_spacing.x = 3.; for (i, e) in ENDINGS.iter().enumerate() { if ui.selectable_label(self.page.ending == i, e.0).clicked() { self.page.ending = i } } }); ui.end_row();
+            num(ui, "Result stays, s", "How long the final picture stays. Below 1 second the result is left out.", &mut self.page.result, 0.0..=30., 0.05); });
+            ui.label(dim(format!("This run gives a video of about {:.0} s at {:.0} µs/s.", film::length(&film::cels(end, self.speed, ENDINGS[self.page.ending].1, self.page.result)), self.speed))) }).response.on_hover_text("Video options");
+        if was != (self.page.ending, self.page.result) { self.page.save(&self.user.with_file_name("view.json")) }
     }
     fn charts(&mut self, ui: &mut Ui) {
         let (w, h) = ((ui.available_width() - 18.) / 3., ui.available_height() - 4.); let Some(p) = &mut self.play else { return }; let mut go = None;

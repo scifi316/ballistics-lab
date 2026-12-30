@@ -31,10 +31,13 @@ impl Layout {
     pub const ALL: [(Layout, &'static str, usize); 6] = [(Layout::Stacked, "2, one above the other", 2), (Layout::Side, "2, side by side", 2), (Layout::Large, "3, one large", 3), (Layout::Rows, "3, one above the other", 3), (Layout::Four, "4", 4), (Layout::One, "1", 1)];
     pub fn count(self) -> usize { Layout::ALL.iter().find(|k| k.0 == self).unwrap().2 }
 }
-#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)] #[serde(default)] pub struct Page { pub layout: Layout, pub panes: Vec<Pane>, pub back: Back, pub own: [u8; 3] }
-impl Default for Page { fn default() -> Self { let p = |kind, color| Pane { kind, color, ..Default::default() }; Page { back: Back::Dark, own: [38, 70, 60], layout: Layout::Stacked, panes: vec![p(Kind::Section, 1), p(Kind::Section, 5), p(Kind::Xray, 0), p(Kind::Solid, 0)] } } }
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)] #[serde(default)] pub struct Page { pub layout: Layout, pub panes: Vec<Pane>, pub back: Back, pub own: [u8; 3], /// how videos end: which of `ENDINGS`, and how long the result stays, s
+    pub ending: usize, pub result: f64 }
+/// name, and speed at the end as a share of the playback speed
+pub const ENDINGS: [(&str, f64); 4] = [("Off", 1.), ("A little", 0.6), ("Normal", 0.35), ("A lot", 0.15)];
+impl Default for Page { fn default() -> Self { let p = |kind, color| Pane { kind, color, ..Default::default() }; Page { back: Back::Dark, own: [38, 70, 60], ending: 2, result: 4., layout: Layout::Stacked, panes: vec![p(Kind::Section, 1), p(Kind::Section, 5), p(Kind::Xray, 0), p(Kind::Solid, 0)] } } }
 impl Page {
-    pub fn load(p: &std::path::Path) -> Page { let mut q: Page = std::fs::read(p).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default(); for d in Page::default().panes.into_iter().skip(q.panes.len()) { q.panes.push(d) } for c in &mut q.panes { c.color = c.color.clamp(0, COLORS.len() as i32 - 1); c.cut = c.cut.min(2) } q }
+    pub fn load(p: &std::path::Path) -> Page { let mut q: Page = std::fs::read(p).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default(); for d in Page::default().panes.into_iter().skip(q.panes.len()) { q.panes.push(d) } for c in &mut q.panes { c.color = c.color.clamp(0, COLORS.len() as i32 - 1); c.cut = c.cut.min(2) } q.ending = q.ending.min(ENDINGS.len() - 1); q.result = q.result.clamp(0., 30.); q }
     pub fn save(&self, p: &std::path::Path) { if let Some(d) = p.parent() { let _ = std::fs::create_dir_all(d); } let _ = std::fs::write(p, serde_json::to_vec_pretty(self).unwrap()); }
     pub fn shown(&self) -> &[Pane] { &self.panes[..self.layout.count()] }
     pub fn rects(&self, a: Rect) -> Vec<Rect> {
