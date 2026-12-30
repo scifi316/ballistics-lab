@@ -1,0 +1,65 @@
+{
+ "name": "9 mm FMJ at 45 degrees on 1/8 in AR500 steel",
+ "kind": "run",
+ "edge": "frame",
+ "standoff": 33,
+ "behind": 60,
+ "tmax": 400,
+ "interval": 4,
+ "friction": 0.15,
+ "staged": true,
+ "solid": 0.25,
+ "impact": 2,
+ "created": 0,
+ "bullet": {
+  "nose": "round",
+  "nose_len": 1.0,
+  "meplat": 0.0,
+  "boattail": 0.0,
+  "jacket_t": 0.45,
+  "base_jacket": false,
+  "cav_d": 0.0,
+  "cav_depth": 0.0,
+  "core": "lead",
+  "jacket": "jacket",
+  "pen": "",
+  "pen_d": 0,
+  "pen_len": 0,
+  "pen_off": 0,
+  "pen_tip": 0,
+  "name": "9 mm 124 gr FMJ",
+  "group": "Handgun",
+  "d": 9.02,
+  "mass": 8.035,
+  "v": 398,
+  "preset": "9fmj"
+ },
+ "layers": [
+  {
+   "mat": "ar500",
+   "t": 3.18,
+   "gap": 0,
+   "bond": 0
+  }
+ ],
+ "sheet": {
+  "shape": "rect",
+  "w": 140,
+  "h": 100,
+  "r": 0
+ },
+ "shots": [
+  {
+   "x": 0,
+   "y": 0,
+   "angle": 45,
+   "dir": 0,
+   "yaw": 0,
+   "v": 398,
+   "delay": null,
+   "bullet": null
+  }
+ ],
+ "dx": 0.4,
+ "v": 398
+}

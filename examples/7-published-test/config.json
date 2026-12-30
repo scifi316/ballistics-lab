@@ -1,0 +1,65 @@
+{
+ "name": "Published test: 20 mm steel cylinder on 12 mm Weldox 460E",
+ "kind": "run",
+ "edge": "clamped",
+ "standoff": 0,
+ "behind": 60,
+ "tmax": 240,
+ "interval": 6,
+ "friction": 0.15,
+ "staged": true,
+ "solid": 0.25,
+ "impact": 3,
+ "created": 0,
+ "bullet": {
+  "nose": "flat",
+  "nose_len": 0.15,
+  "meplat": 0.75,
+  "boattail": 0.0,
+  "jacket_t": 0,
+  "base_jacket": false,
+  "cav_d": 0.0,
+  "cav_depth": 0.0,
+  "core": "hsteel",
+  "jacket": "jacket",
+  "pen": "",
+  "pen_d": 0,
+  "pen_len": 0,
+  "pen_off": 0,
+  "pen_tip": 0,
+  "name": "20 mm blunt steel, 197 g",
+  "group": "",
+  "d": 20,
+  "mass": 197,
+  "v": 200,
+  "preset": ""
+ },
+ "layers": [
+  {
+   "mat": "w460e",
+   "t": 12,
+   "gap": 0,
+   "bond": 0
+  }
+ ],
+ "sheet": {
+  "shape": "rect",
+  "w": 120,
+  "h": 120,
+  "r": 0
+ },
+ "shots": [
+  {
+   "x": 0,
+   "y": 0,
+   "angle": 0,
+   "dir": 0,
+   "yaw": 0,
+   "v": 200,
+   "delay": null,
+   "bullet": null
+  }
+ ],
+ "dx": 0.6,
+ "v": 200
+}

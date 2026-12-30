@@ -1,0 +1,29 @@
+[package]
+name = "ballistics-lab"
+version = "1.0.0"
+edition = "2021"
+description = "3D particle simulation of bullets against armor"
+repository = "https://github.com/scifi316/ballistics-lab"
+publish = false
+
+[dependencies]
+anyhow = "1"
+bytemuck = "1"
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts"] }
+egui = "0.31"
+flate2 = "1"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+rayon = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+zstd = "0.13"
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+debug = false
+lto = "thin"
+
+[profile.dev]
+opt-level = 2

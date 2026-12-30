@@ -1,0 +1,78 @@
+{
+ "name": "7.62 mm M80 through hex alumina tiles on UHMWPE",
+ "kind": "run",
+ "edge": "frame",
+ "standoff": 33,
+ "behind": 60,
+ "tmax": 400,
+ "interval": 4,
+ "friction": 0.15,
+ "staged": true,
+ "solid": 0.25,
+ "impact": 2,
+ "created": 0,
+ "bullet": {
+  "nose": "ogive",
+  "nose_len": 2.2,
+  "meplat": 0.0,
+  "boattail": 0.45,
+  "jacket_t": 0.65,
+  "base_jacket": false,
+  "cav_d": 0.0,
+  "cav_depth": 0.0,
+  "core": "lead",
+  "jacket": "jacket",
+  "pen": "",
+  "pen_d": 0,
+  "pen_len": 0,
+  "pen_off": 0,
+  "pen_tip": 0,
+  "name": "7.62x51 M80 147 gr",
+  "group": "Rifle test threats",
+  "d": 7.82,
+  "mass": 9.525,
+  "v": 847,
+  "preset": "m80"
+ },
+ "layers": [
+  {
+   "mat": "al2o3",
+   "t": 6,
+   "gap": 0,
+   "bond": 0,
+   "tile": {
+    "pattern": "hex",
+    "size": 30,
+    "gap": 0.3,
+    "dx": 0,
+    "dy": 0
+   }
+  },
+  {
+   "mat": "uhmwpe",
+   "t": 8,
+   "gap": 0,
+   "bond": 20
+  }
+ ],
+ "sheet": {
+  "shape": "hexagon",
+  "w": 130,
+  "h": 150.1110699893027,
+  "r": 0
+ },
+ "shots": [
+  {
+   "x": 0,
+   "y": 0,
+   "angle": 0,
+   "dir": 0,
+   "yaw": 0,
+   "v": 847,
+   "delay": null,
+   "bullet": null
+  }
+ ],
+ "dx": 0.45,
+ "v": 847
+}

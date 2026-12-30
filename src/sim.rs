@@ -1,0 +1,207 @@
+//! Builds particles and grid from the settings and steps the solver.
+use crate::{gpu::{self, col, Gpu, Grid, Mat}, model::*, sheet};
+use anyhow::{bail, Result};
+use rayon::prelude::*;
+
+pub const CFL: f64 = 0.8; // share of the stability limit; results were the same from .4 to .85
+
+/// one shot, worked out
+#[derive(Clone)]
+pub struct Fired { pub b: Bullet, pub l: f64, pub r: f64, pub d: [f64; 3], pub a: [f64; 3], pub x: f64, pub y: f64, pub v: f64, pub delay: Option<f64>, pub ang: f64, pub start: usize, pub n: usize, pub mass: Vec<f64>, pub off: Vec<[f32; 2]> }
+
+/// Particle columns of the armour, seen from the front: a grid of boxes, fine where shots land.
+#[derive(Clone, Default)]
+pub struct Lattice { pub gx: Vec<f64>, pub gy: Vec<f64>, pub wx: Vec<f64>, pub wy: Vec<f64> }
+impl Lattice {
+    fn new(ex: &[f64], ey: &[f64], ox: f64, oy: f64) -> Lattice { let c = |e: &[f64], o: f64| (e.windows(2).map(|w| (w[0] + w[1]) / 2.0 - o).collect::<Vec<_>>(), e.windows(2).map(|w| w[1] - w[0]).collect::<Vec<_>>()); let (gx, wx) = c(ex, ox); let (gy, wy) = c(ey, oy); Lattice { gx, gy, wx, wy } }
+    pub fn at(&self, i: usize, j: usize) -> usize { i * self.gy.len() + j }
+    pub fn len(&self) -> usize { self.gx.len() * self.gy.len() }
+}
+/// one armour layer on the current lattice
+#[derive(Clone)]
+pub struct Slab { pub start: usize, pub n: usize, pub nz: usize, pub z0: f64, pub z1: f64, pub mat: String, pub m: usize, /// first particle of each column, -1 = no material
+    pub lat: Vec<i32>, pub cols: Vec<(u32, u32)>, pub tid: Vec<i32>, pub fld: Vec<u8> }
+
+pub struct Setup {
+    pub cfg: Config, pub order: Vec<(char, String)>, pub mats: Vec<Material>, pub shots: Vec<Fired>, pub layers: Vec<Layer>, pub sheet: Sheet, pub half: (f64, f64), pub symx: bool, pub symy: bool, pub ox: f64, pub oy: f64, pub front: f64, pub back: f64, pub thick: f64,
+    pub kz: Vec<f64>, /// knots of each stage
+    pub knots: Vec<(Vec<f64>, Vec<f64>)>, /// stage in which each shot is fired
+    pub stage_of: Vec<usize>, pub ext: [f64; 3], pub h: f64, pub base: Vec<usize>, pub grp: Vec<i32>, pub dt: f64,
+}
+
+fn materials(cfg: &Config, lib: &Library, k: &str) -> Result<Material> { match cfg.materials.get(k).or(lib.mat(k)) { Some(m) => Ok(m.clone()), None => bail!("Unknown material {k}") } }
+
+impl Setup {
+    pub fn new(cfg: &Config, lib: &Library) -> Result<Setup> {
+        let mut cfg = cfg.clone(); cfg.normalize(); cfg.check()?; let dx = cfg.dx; let h = dx / 2.0; let sheet = cfg.sheet.clone().unwrap(); let layers = cfg.layers.clone(); let half = sheet.half();
+        let (mut order, mut mats) = (vec![], vec![]);
+        let mut add = |role: char, k: &str| -> Result<()> { if !order.contains(&(role, k.to_string())) { mats.push(materials(&cfg, lib, k)?); order.push((role, k.to_string())) } Ok(()) }; // bullet and armour keep separate entries even for the same material
+        let mut shots = vec![];
+        for s in &cfg.shots {
+            let b = s.bullet.clone().unwrap_or(cfg.bullet.clone()); let (th, ph, yw) = (s.angle.to_radians(), s.dir.to_radians(), s.yaw.to_radians());
+            if sheet.sdf(s.x, s.y) > 0.0 { bail!("A shot lands outside the sheet") }
+            let rho = |k: &str| materials(&cfg, lib, k).map(|m| m.get("rho")); let l = b.length([rho(&b.core)?, rho(&b.jacket)?, rho(if b.pen.is_empty() { &b.core } else { &b.pen })?])?;
+            add('b', &b.core)?; if b.jacket_t > 0.0 { add('b', &b.jacket)? } if !b.pen.is_empty() { add('b', &b.pen)? }
+            let dir = |q: f64| [q.sin() * ph.cos(), q.sin() * ph.sin(), q.cos()];
+            shots.push(Fired { l, r: b.d / 2.0, d: dir(th), a: dir(th + yw), x: s.x, y: s.y, v: s.v.unwrap() * 1e-3, delay: s.delay, ang: th, b, start: 0, n: 0, mass: vec![], off: vec![] });
+        }
+        for l in &layers { add('a', &l.mat)? }
+        // mirror planes, where the whole set-up allows them
+        let square = layers.iter().all(|l| l.tiled().is_none_or(|t| t.dx == 0.0 && t.dy == 0.0 && t.pattern != "brick"));
+        let flat = |i: usize| shots.iter().all(|s| [s.x, s.y][i].abs() < 1e-6 && s.d[i].abs() < 1e-6 && s.a[i].abs() < 1e-6); let (symx, symy) = (square && !cfg.nosym && flat(0), square && !cfg.nosym && flat(1));
+        // fine cells around each impact, the way in, and the way out
+        let thick: f64 = layers.iter().map(|l| l.t + l.gap).sum(); let mut zmin = 0f64; let mut fine: Vec<[(f64, f64); 2]> = vec![];
+        for s in &shots {
+            let e = |i: usize| (1.0 - s.a[i] * s.a[i]).max(0.0).sqrt() * s.r + s.a[i].abs() * s.l / 2.0; let room = 2.0 * e(2) + dx; zmin = zmin.max(room); let r = cfg.fine.unwrap_or((2.4 * s.b.d).max(20.0));
+            let f = |c: f64, i: usize| { let t = s.d[i] / s.d[2]; let p = c - t * room; let q = c + t * (thick + 10.0).min(25.0); ((c - r).min(p - e(i) - 2.0).min(q - r * 0.6), (c + r).max(p + e(i) + 2.0).max(q + r * 0.6)) };
+            fine.push([f(s.x, 0), f(s.y, 1)]);
+        }
+        // a new stage starts with every shot that waits for the panel to settle; only the shots of a stage get fine cells
+        let mut stage_of = vec![0; shots.len()]; for i in 1..shots.len() { stage_of[i] = stage_of[i - 1] + (cfg.staged && shots[i].delay.is_none() && !(symx || symy)) as usize }
+        let ext = |i: usize, sym: bool, a: f64| (fine.iter().map(|f| f[i].0).fold(-a, f64::min) * (!sym as u8 as f64), fine.iter().map(|f| f[i].1).fold(a, f64::max)); let (ax, ay) = (ext(0, symx, half.0), ext(1, symy, half.1));
+        let mut knots: Vec<(Vec<f64>, Vec<f64>)> = (0..=*stage_of.last().unwrap()).map(|q| { let f = |i: usize| -> Vec<(f64, f64)> { fine.iter().zip(&stage_of).filter(|x| *x.1 == q).map(|x| x.0[i]).collect() }; (sheet::axis(ax.0, ax.1, &f(0), dx, symx), sheet::axis(ay.0, ay.1, &f(1), dx, symy)) }).collect();
+        let (ox, oy) = knots.iter().fold((f64::MIN, f64::MIN), |o, k| (o.0.max(-k.0[0]), o.1.max(-k.1[0]))); for k in &mut knots { k.0.iter_mut().for_each(|x| *x += ox); k.1.iter_mut().for_each(|y| *y += oy) }
+        let front = 5.0 * dx + zmin + 4.0; let nz = ((front + thick + cfg.behind + 5.0 * dx) / dx / 4.0).ceil() as usize * 4; let kz: Vec<f64> = (0..=nz).map(|i| i as f64 * dx).collect();
+        // layer groups repeat every three layers; tiles of one layer get separate fields by colour
+        let ng = layers.len().min(3); let mut c = vec![1; ng]; for (i, l) in layers.iter().enumerate() { c[i % 3] = c[i % 3].max(sheet::colours(l.tiled())) }
+        let mut base = vec![]; let mut grp = vec![0]; for (g, &n) in c.iter().enumerate() { base.push(grp.len()); grp.extend(vec![g as i32 + 1; n]) }
+        let ss = mats.iter().map(Material::sound_speed).fold(0.0, f64::max) + 1.5 * shots.iter().map(|s| s.v).fold(0.0, f64::max); // shocks run faster than sound
+        let last = |f: fn(&(Vec<f64>, Vec<f64>)) -> &Vec<f64>| knots.iter().map(|k| *f(k).last().unwrap()).fold(0.0, f64::max); let ext = [last(|k| &k.0), last(|k| &k.1), kz[nz]]; let dt = cfg.cfl.unwrap_or(CFL) * dx / ss;
+        Ok(Setup { cfg, order, mats, shots, layers, sheet, half, symx, symy, ox, oy, front, back: front + thick, thick, kz, knots, stage_of, ext, h, base, grp, dt })
+    }
+    pub fn sym(&self) -> f64 { (1 + self.symx as u8) as f64 * (1 + self.symy as u8) as f64 }
+    fn lattice0(&self) -> Lattice { let (a, b) = self.half; let k = &self.knots[0]; Lattice::new(&sheet::lattice(&k.0, self.ox - if self.symx { 0.0 } else { a }, self.ox + a), &sheet::lattice(&k.1, self.oy - if self.symy { 0.0 } else { b }, self.oy + b), self.ox, self.oy) }
+    fn planes(&self, l: &Layer) -> usize { ((l.t / self.h).round() as usize).max(2) }
+    /// how many pieces each box splits into to match the cells of a stage
+    fn split(&self, l: &Lattice, stage: usize) -> (Vec<usize>, Vec<usize>) {
+        let f = |g: &[f64], w: &[f64], k: &[f64], o: f64| g.iter().zip(w).map(|(&g, &w)| { let i = (k.partition_point(|&v| v <= g + o) - 1).min(k.len() - 2); ((w / (k[i + 1] - k[i]) * 2.0).round() as usize).clamp(1, 8) }).collect();
+        (f(&l.gx, &l.wx, &self.knots[stage].0, self.ox), f(&l.gy, &l.wy, &self.knots[stage].1, self.oy))
+    }
+    fn refine(l: &Lattice, s: &(Vec<usize>, Vec<usize>)) -> Lattice {
+        let f = |g: &[f64], w: &[f64], n: &[usize]| { let (mut a, mut b) = (vec![], vec![]); for i in 0..g.len() { let q = w[i] / n[i] as f64; for c in 0..n[i] { a.push(g[i] - w[i] / 2.0 + (c as f64 + 0.5) * q); b.push(q) } } (a, b) }; let (gx, wx) = f(&l.gx, &l.wx, &s.0); let (gy, wy) = f(&l.gy, &l.wy, &s.1); Lattice { gx, gy, wx, wy }
+    }
+    /// particles in each stage, grid cells, expected seconds
+    pub fn plan(&self) -> Plan {
+        let mut lat = self.lattice0(); let (mut parts, mut secs) = (vec![], 2.0);
+        for q in 0..self.knots.len() {
+            if q > 0 { lat = Self::refine(&lat, &self.split(&lat, q)) }
+            let n: usize = (0..lat.gx.len()).into_par_iter().map(|i| { let mut n = 0; for j in 0..lat.gy.len() { if self.sheet.sdf(lat.gx[i], lat.gy[j]) <= 0.0 { for l in &self.layers { if sheet::tile_at(l.tiled(), lat.gx[i], lat.gy[j]).0 <= 1e-9 { n += self.planes(l) } } } } n }).sum();
+            let us = self.cfg.tmax.min(240.0); let k = self.stage_of.iter().filter(|s| **s == q).count() as f64; let autos = (0..self.shots.len()).filter(|&i| self.stage_of[i] == q && i > 0 && self.shots[i].delay.is_none()).count() as f64;
+            let span = if k > 1.0 && autos > 0.0 { us * k } else { us } + 24.0 * autos; secs += span / self.dt * (n as f64 * NS + 1.6e-4) + n as f64 * 1e-6; parts.push(n);
+        }
+        let k = &self.knots[0]; Plan { cells: k.0.len() * k.1.len() * self.kz.len() * self.grp.len(), bytes: *parts.iter().max().unwrap() as f64 * 225.0 + 6e8, particles: parts, seconds: secs, minlayer: self.layers.iter().map(|l| l.t).fold(f64::MAX, f64::min) / self.cfg.dx }
+    }
+}
+const NS: f64 = 1.3e-9;
+#[derive(Clone, Debug, Default)] pub struct Plan { pub particles: Vec<usize>, pub cells: usize, pub bytes: f64, pub seconds: f64, pub minlayer: f64 }
+
+pub struct Sim { pub s: Setup, pub gpu: Gpu, pub n: usize, /// bullet particles come first
+    pub nb: usize, pub lat: Lattice, pub slabs: Vec<Slab>, pub stage: usize, pub t: f64, pub dt: f64, pub steps: u64, pub blocks: usize, left: i32, calls: u32, bond: (Vec<i32>, Vec<f32>, Vec<i32>), pub armour_mass: f64, pub time: Option<[f64; 12]> }
+
+fn info(mat: usize, fld: usize, flags: u32) -> f32 { f32::from_bits(mat as u32 | (fld as u32) << 8 | flags) }
+
+impl Sim {
+    pub fn new(mut s: Setup) -> Result<Sim> {
+        let (dx, h) = (s.cfg.dx, s.h); let sym = s.sym(); let mut c: Vec<Vec<f32>> = vec![vec![]; col::N]; let role = |k: &str, r: char| s.order.iter().position(|o| o.0 == r && o.1 == k).unwrap();
+        for q in &mut s.shots { // bullets
+            let (l, r) = (q.l, q.r); let n = (((l / 2.0 + r + 1.0) / h).ceil() as i64) + 1; let lo = |m: bool| if m { 0 } else { -n }; let mut pts = vec![];
+            for i in lo(s.symx)..n { for j in lo(s.symy)..n { for k in -n..n { let p = [(i as f64 + 0.5) * h, (j as f64 + 0.5) * h, (k as f64 + 0.5) * h]; let ax = p[0] * q.a[0] + p[1] * q.a[1] + p[2] * q.a[2]; let rr = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2] - ax * ax).max(0.0).sqrt(); if rr > r + 1e-9 || ax.abs() > l { continue } let g = q.b.region(l / 2.0 - ax, rr, l); if g > 0 { pts.push((p, g)) } } } }
+            let zmax = pts.iter().map(|p| p.0[2]).fold(f64::MIN, f64::max); let zc = s.front - 0.6 * dx - zmax; let t = (zc - s.front) / q.d[2]; let ex = q.b.volumes(l); let tot: f64 = ex[1..].iter().sum(); let mut vol = [0.0; 4];
+            for g in 1..4 { let k = pts.iter().filter(|p| p.1 == g).count(); if k > 0 { vol[g] = ex[g] / sym / k as f64 } else if ex[g] > 0.02 * tot { bail!("A bullet part is too thin for this resolution") } }
+            let id = [0, role(&q.b.core, 'b'), if q.b.jacket_t > 0.0 { role(&q.b.jacket, 'b') } else { 0 }, if q.b.pen.is_empty() { 0 } else { role(&q.b.pen, 'b') }]; q.start = c[0].len(); q.n = pts.len();
+            for (p, g) in pts {
+                c[0].push((p[0] + s.ox + q.x + t * q.d[0]) as f32); c[1].push((p[1] + s.oy + q.y + t * q.d[1]) as f32); c[2].push((p[2] + zc) as f32); for i in 0..3 { c[col::VX + i].push((q.v * q.d[i]) as f32) }
+                c[col::VOL].push(vol[g] as f32); c[col::INFO].push(info(id[g], 0, col::WAIT)); c[col::WMAX].push(1e9); q.mass.push(vol[g] * s.mats[id[g]].get("rho")); q.off.push([p[0] as f32, p[1] as f32]);
+            }
+        }
+        let nb = c[0].len(); let lat = s.lattice0(); let (a, b) = (lat.gx.len(), lat.gy.len()); let mut inside = vec![false; a * b]; let mut sum = 0.0;
+        for i in 0..a { for j in 0..b { if s.sheet.sdf(lat.gx[i], lat.gy[j]) <= 0.0 { inside[lat.at(i, j)] = true; sum += lat.wx[i] * lat.wy[j] } } }
+        let fix = s.sheet.area() / sym / sum; // exact sheet weight on a stepped outline
+        let mut z = s.front; let mut slabs: Vec<Slab> = vec![]; let mut bond = (vec![], vec![], vec![]); let mut armour_mass = 0.0;
+        for (i, l) in s.layers.iter().enumerate() {
+            z += l.gap; let nz = s.planes(l); let hz = l.t / nz as f64; let m = role(&l.mat, 'a'); let start = c[0].len(); let (mut la, mut tid, mut fld, mut cols) = (vec![-1; a * b], vec![0; a * b], vec![0u8; a * b], vec![]); let rho = s.mats[m].get("rho");
+            for ci in 0..a { for cj in 0..b {
+                let q = lat.at(ci, cj); let (d, co, id) = sheet::tile_at(l.tiled(), lat.gx[ci], lat.gy[cj]); if !inside[q] || d > 1e-9 { continue }
+                la[q] = c[0].len() as i32; tid[q] = id; fld[q] = (s.base[i % 3] + co) as u8; cols.push((ci as u32, cj as u32)); let v = lat.wx[ci] * lat.wy[cj] * fix * hz; armour_mass += v * rho * nz as f64;
+                for k in 0..nz { c[0].push((lat.gx[ci] + s.ox) as f32); c[1].push((lat.gy[cj] + s.oy) as f32); c[2].push((z + (k as f64 + 0.5) * hz) as f32); c[col::VOL].push(v as f32); c[col::INFO].push(info(m, fld[q] as usize, 0)); c[col::WMAX].push(1e9) }
+            } }
+            if cols.is_empty() { bail!("A tile pattern leaves no material") }
+            if i > 0 && l.bond > 0.0 && l.gap == 0.0 { let (p, q) = (1 + (i - 1) % 3, 1 + i % 3); let pair = match (p.min(q), p.max(q)) { (1, 2) => 0, (2, 3) => 1, _ => 2 }; for &(x, y) in &cols { for k in 0..2 { bond.0.push(la[lat.at(x as usize, y as usize)] + k); bond.1.push(l.bond as f32 * 1e-3); bond.2.push(pair) } } }
+            slabs.push(Slab { start, n: c[0].len() - start, nz, z0: z, z1: z + l.t, mat: l.mat.clone(), m, lat: la, cols, tid, fld }); z += l.t;
+        }
+        let n = c[0].len(); if n > i32::MAX as usize / 4 { bail!("Too many particles") }
+        for k in [col::J, col::B0, col::B0 + 1, col::B0 + 2, col::A10, col::A20 + 1] { c[k] = vec![1.0; n] } c[col::T] = vec![293.0; n]; for i in 0..3 { c[col::VX + i].resize(n, 0.0) }
+        c[col::AUX] = c[col::INFO].iter().map(|q| (s.mats[(q.to_bits() & 255) as usize].kind() == "foam") as u8 as f32).collect(); c[col::PID] = (0..n).map(|i| f32::from_bits(i as u32)).collect();
+        let gpu = Gpu::new(); let dt = s.dt; let mut o = Sim { s, gpu, n, nb, lat, slabs, stage: 0, t: 0.0, dt, steps: 0, blocks: 0, left: 0, calls: 0, bond, armour_mass, time: None };
+        o.gpu.mats(&o.s.mats.iter().map(Mat::new).collect::<Vec<_>>())?; o.send_grid()?; o.upload(&c)?; Ok(o)
+    }
+    fn upload(&mut self, c: &[Vec<f32>]) -> Result<()> { self.gpu.particles(self.n, c, self.dt)?; self.gpu.bonds(&self.bond.0, &self.bond.1, &self.bond.2) }
+    pub fn set_dt(&mut self, dt: f64) -> Result<()> { assert!(self.steps == 0); self.dt = dt; self.gpu.set_dt(dt) }
+    fn send_grid(&self) -> Result<()> {
+        let s = &self.s; let (kx, ky) = &s.knots[self.stage]; let rim = (s.half.0.min(s.half.1) * 0.1).min(5.0); let mid = |k: &Vec<f64>, o: f64| k.windows(2).map(|w| (w[0] + w[1]) / 2.0 - o).collect::<Vec<_>>(); let (px, py) = (mid(kx, s.ox), mid(ky, s.oy));
+        let mask = px.iter().flat_map(|&x| py.iter().map(move |&y| (s.sheet.sdf(x, y) > -rim) as i32)).collect();
+        let mut fr = vec![(0.0, 0.0); s.grp.len()]; for q in &s.shots { fr[0].0 += q.mass.iter().sum::<f64>(); let v = q.b.volumes(q.l); fr[0].1 += (v[1] + v[2] + v[3]) / s.sym() }
+        for (i, l) in self.slabs.iter().enumerate() { let rho = s.mats[l.m].get("rho"); for &(x, y) in &l.cols { let f = l.fld[self.lat.at(x as usize, y as usize)] as usize; let v = self.lat.wx[x as usize] * self.lat.wy[y as usize] * s.layers[i].t; fr[f].0 += v * rho; fr[f].1 += v } }
+        self.gpu.grid(&Grid { k: [kx.clone(), ky.clone(), s.kz.clone()], nf: s.grp.len(), dx: s.cfg.dx, sx: if s.symx { 5 } else { -1 }, sy: if s.symy { 5 } else { -1 }, mu: s.cfg.friction, clamp: match s.cfg.edge.as_str() { "free" => 0, "clamped" => 1, _ => 2 },
+            cz1: s.back + 2.0 * s.cfg.dx, mask, grp: s.grp.clone(), frho: fr.iter().map(|f| if f.0 > 0.0 { (f.0 / f.1) as f32 } else { 1.0 }).collect() })
+    }
+    pub fn fire(&mut self, k: usize) -> Result<()> { let q = &self.s.shots[k]; self.gpu.fire(q.start, q.start + q.n)?; self.left = 0; self.calls = 0; Ok(()) }
+    /// damp the panel to rest, as it would be when a follow-up shot arrives
+    pub fn settle(&mut self, us: f64, zmax: f64) -> Result<()> {
+        self.gpu.damp((-self.dt / 4.0).exp())?; self.step((us / self.dt) as usize)?; self.gpu.damp(1.0)?; self.gpu.settle(self.s.front - 1.5, zmax)?; self.gpu.affine()?; self.left = 0; Ok(())
+    }
+    pub fn step(&mut self, k: usize) -> Result<()> {
+        for q in 0..k {
+            if self.left <= 0 {
+                let t = std::time::Instant::now(); let (v, b) = self.gpu.rebin(self.calls % every() == 0)?; self.calls += 1; self.blocks = b; if let Some(p) = &mut self.time { self.gpu.sync()?; p[11] += t.elapsed().as_secs_f64() }
+                if !v.is_finite() { bail!(Unstable) }
+                // one spare node each side: nobody may cross a full cell before the next call, even at twice today's top speed
+                self.left = (0.9 * self.s.cfg.dx / (2.0 * (v as f64).max(1e-3) * self.dt)).clamp(1.0, 24.0) as i32;
+            }
+            self.left -= 1; let full = self.left == 0 || q == k - 1;
+            for i in 0..gpu::STAGES.len() { let t = std::time::Instant::now(); self.gpu.stage(i, full)?; if let Some(p) = &mut self.time { self.gpu.sync()?; p[i] += t.elapsed().as_secs_f64() } }
+            self.t += self.dt; self.steps += 1;
+        }
+        Ok(())
+    }
+    /// Move on to a stage: put fine cells around its shots and split the coarse particles there. The panel must be at rest.
+    pub fn refine(&mut self, stage: usize) -> Result<()> {
+        if stage == self.stage { return Ok(()) }
+        let sp = self.s.split(&self.lat, stage); let old = std::mem::take(&mut self.lat); let new = Setup::refine(&old, &sp); self.stage = stage;
+        let par = |n: &[usize]| n.iter().enumerate().flat_map(|(i, &k)| std::iter::repeat_n(i, k)).collect::<Vec<_>>(); let (px, py) = (par(&sp.0), par(&sp.1)); let nb = self.nb;
+        let mut from: Vec<u32> = (0..nb as u32).collect(); let mut slabs = vec![]; // which old particle each new one comes from
+        for l in &self.slabs {
+            let start = from.len(); let mut q = Slab { start, n: 0, lat: vec![-1; new.len()], cols: vec![], tid: vec![0; new.len()], fld: vec![0; new.len()], ..l.clone() };
+            for i in 0..new.gx.len() { for j in 0..new.gy.len() { let o = old.at(px[i], py[j]); if l.lat[o] < 0 { continue } let k = new.at(i, j); q.lat[k] = from.len() as i32; q.tid[k] = l.tid[o]; q.fld[k] = l.fld[o]; q.cols.push((i as u32, j as u32)); from.extend(l.lat[o] as u32..(l.lat[o] as usize + l.nz) as u32) } }
+            q.n = from.len() - start; slabs.push(q);
+        }
+        let n = from.len(); let take = |c: usize| self.gpu.take(c, None, self.n); let pos = [take(0)?, take(1)?, take(2)?]; let inf = take(col::INFO)?;
+        // children sit on the bent surface: their offset follows the slope between the neighbouring columns
+        let mut xyz: Vec<[f32; 3]> = from.par_iter().map(|&i| { let i = i as usize; [pos[0][i], pos[1][i], pos[2][i]] }).collect(); let mut share = vec![1f32; n]; let mut wmax = vec![0f32; n]; let w0 = take(col::WMAX)?; wmax[..nb].copy_from_slice(&w0[..nb]);
+        // damage from earlier shots that now sits in coarser cells keeps the strength of the cells it was made in
+        let cw = |ax: usize, g: f64| { let (k, o) = if ax == 0 { (&self.s.knots[stage].0, self.s.ox) } else { (&self.s.knots[stage].1, self.s.oy) }; let i = (k.partition_point(|&v| v <= g + o) - 1).min(k.len() - 2); k[i + 1] - k[i] };
+        for (l, q) in self.slabs.iter().zip(&slabs) {
+            let slope = |i: usize, j: usize, k: usize, ax: usize| -> [f64; 3] {
+                let (g, u) = if ax == 0 { (&old.gx, i) } else { (&old.gy, j) }; let me = old.at(i, j); let mut e = [0.0; 3]; e[ax] = 1.0; if u == 0 || u + 1 >= g.len() { return e }
+                let (a, b) = if ax == 0 { (old.at(i - 1, j), old.at(i + 1, j)) } else { (old.at(i, j - 1), old.at(i, j + 1)) }; if l.lat[a] < 0 || l.lat[b] < 0 || l.tid[a] != l.tid[me] || l.tid[b] != l.tid[me] { return e }
+                let (p, r) = (l.lat[a] as usize + k, l.lat[b] as usize + k); if (inf[p].to_bits() | inf[r].to_bits()) & col::DEAD != 0 { return e } let d = g[u + 1] - g[u - 1]; let s = [0, 1, 2].map(|c| (pos[c][r] - pos[c][p]) as f64 / d); if (0..3).any(|c| (s[c] - e[c]).abs() > 0.5) { e } else { s }
+            };
+            let part: Vec<(usize, Vec<[f32; 3]>, f32, f32)> = q.cols.par_iter().map(|&(i, j)| { let (i, j) = (i as usize, j as usize); let (a, b) = (px[i], py[j]); let at = q.lat[new.at(i, j)] as usize; let m = sp.0[a] * sp.1[b]; let (du, dv) = (new.gx[i] - old.gx[a], new.gy[j] - old.gy[b]);
+                let v = (0..l.nz).map(|k| { let p = xyz[at + k]; if m == 1 { return p } let (s, t) = (slope(a, b, k, 0), slope(a, b, k, 1)); [0, 1, 2].map(|c| p[c] + (du * s[c] + dv * t[c]) as f32) }).collect(); let (own, cell) = (2.04 * new.wx[i].max(new.wy[j]), cw(0, new.gx[i]).max(cw(1, new.gy[j]))); (at, v, 1.0 / m as f32, if own < 0.75 * cell { own as f32 } else { 1e9 }) }).collect();
+            for (at, v, m, w) in part { let k = v.len(); xyz[at..at + k].copy_from_slice(&v); share[at..at + k].fill(m); wmax[at..at + k].fill(w) }
+        }
+        let mut c: Vec<Vec<f32>> = vec![vec![]; col::N]; for k in 0..3 { c[k] = xyz.iter().map(|p| p[k]).collect() }
+        for k in 3..col::N { if k == col::CELL || (8..17).contains(&k) { continue } if k == col::PID { c[k] = (0..n).map(|i| f32::from_bits(i as u32)).collect(); continue } if k == col::WMAX { c[k] = std::mem::take(&mut wmax); continue }
+            let a = take(k)?; c[k] = from.par_iter().zip(&share).map(|(&i, &s)| if k == col::VOL || k == col::W { a[i as usize] * s } else { a[i as usize] }).collect() }
+        if !self.bond.0.is_empty() {
+            let st = self.gpu.bond_strength(self.bond.0.len())?; let mut at = vec![-1i32; self.n]; for (i, &p) in self.bond.0.iter().enumerate() { at[p as usize] = i as i32 } let mut b = (vec![], vec![], vec![]);
+            for i in nb..n { let k = at[from[i] as usize]; if k >= 0 { b.0.push(i as i32); b.1.push(st[k as usize]); b.2.push(self.bond.2[k as usize]) } } self.bond = b;
+        }
+        self.n = n; self.lat = new; self.slabs = slabs; self.send_grid()?; self.upload(&c)?; self.gpu.affine()?; self.left = 0; self.calls = 0; Ok(())
+    }
+}
+
+#[derive(Debug)] pub struct Unstable;
+impl std::fmt::Display for Unstable { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { write!(f, "The simulation went unstable; try a finer grid") } }
+impl std::error::Error for Unstable {}
+fn every() -> u32 { std::env::var("BL_ORDER").ok().and_then(|v| v.parse().ok()).unwrap_or(3) }

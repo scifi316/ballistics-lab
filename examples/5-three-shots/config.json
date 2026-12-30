@@ -1,0 +1,91 @@
+{
+ "name": "Three 9 mm shots on UHMWPE backed with 7075 aluminum",
+ "kind": "run",
+ "edge": "frame",
+ "standoff": 33,
+ "behind": 60,
+ "tmax": 450,
+ "interval": 8,
+ "friction": 0.15,
+ "staged": true,
+ "solid": 0.1,
+ "impact": 2,
+ "created": 0,
+ "bullet": {
+  "nose": "round",
+  "nose_len": 1.0,
+  "meplat": 0.0,
+  "boattail": 0.0,
+  "jacket_t": 0.45,
+  "base_jacket": false,
+  "cav_d": 0.0,
+  "cav_depth": 0.0,
+  "core": "lead",
+  "jacket": "jacket",
+  "pen": "",
+  "pen_d": 0,
+  "pen_len": 0,
+  "pen_off": 0,
+  "pen_tip": 0,
+  "name": "9 mm 124 gr FMJ",
+  "group": "Handgun",
+  "d": 9.02,
+  "mass": 8.035,
+  "v": 398,
+  "preset": "9fmj"
+ },
+ "layers": [
+  {
+   "mat": "uhmwpe",
+   "t": 8,
+   "gap": 0,
+   "bond": 0
+  },
+  {
+   "mat": "7075",
+   "t": 1.59,
+   "gap": 0,
+   "bond": 20
+  }
+ ],
+ "sheet": {
+  "shape": "rounded",
+  "w": 160,
+  "h": 120,
+  "r": 15
+ },
+ "shots": [
+  {
+   "x": -45,
+   "y": 20,
+   "angle": 0,
+   "dir": 0,
+   "yaw": 0,
+   "v": 398,
+   "delay": null,
+   "bullet": null
+  },
+  {
+   "x": 45,
+   "y": 20,
+   "angle": 30,
+   "dir": 180,
+   "yaw": 0,
+   "v": 398,
+   "delay": null,
+   "bullet": null
+  },
+  {
+   "x": 0,
+   "y": -30,
+   "angle": 0,
+   "dir": 0,
+   "yaw": 0,
+   "v": 398,
+   "delay": null,
+   "bullet": null
+  }
+ ],
+ "dx": 0.7,
+ "v": 398
+}

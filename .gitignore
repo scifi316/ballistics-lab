@@ -1,0 +1,10 @@
+/target/
+/data/
+/exports/
+/dist/
+*.exe
+*.zip
+.venv/
+__pycache__/
+/examples/*/*
+!/examples/*/config.json
