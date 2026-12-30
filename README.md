@@ -21,14 +21,20 @@ You can change the bullet, every armor layer and every material.
 
 These are the examples that come with the app, recorded from its own window.
 
-| | |
-|---|---|
-| ![A 9 mm bullet pushing a deep bulge into a UHMWPE sheet, with an x-ray below](docs/uhmwpe.gif) | ![A .44 Magnum bullet flattening against a steel plate, with an x-ray below](docs/ar500.gif) |
-| **Stopped:** 9 mm on 8 mm UHMWPE. Section above, x-ray below; the dashed line is the head. | **Stopped:** .44 Magnum hollow point flattening on 1/8 in AR500 steel. |
-| ![A 9 mm bullet punching through a mild steel sheet](docs/steel.gif) | ![A 9 mm bullet sliding along a steel plate after an angled hit](docs/angled.gif) |
-| **Went through:** 9 mm punching a plug out of 1/8 in mild steel. | **Deflected:** 9 mm hitting 1/8 in AR500 at 45°. |
-| ![Three bullets hitting one sheet, one after the other](docs/three.gif) | ![The app playing back a finished run](docs/playback.jpg) |
-| **Three shots** on one sheet of UHMWPE backed with 7075 aluminum, each hitting what the last one left. | **The app:** settings on the left, playback and event timeline in the middle, results on the right. |
+<table>
+<tr>
+<td width="50%" valign="top"><img src="docs/uhmwpe.gif" alt="A 9 mm bullet pushing a deep bulge into a UHMWPE sheet, with an x-ray below" width="100%"><br><b>Stopped:</b> 9 mm on 8 mm UHMWPE. Section above, x-ray below; the dashed line is the head.</td>
+<td width="50%" valign="top"><img src="docs/ar500.gif" alt="A .44 Magnum bullet flattening against a steel plate, with an x-ray below" width="100%"><br><b>Stopped:</b> .44 Magnum hollow point flattening on 1/8 in AR500 steel.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/steel.gif" alt="A 9 mm bullet punching through a mild steel sheet" width="100%"><br><b>Went through:</b> 9 mm punching a plug out of 1/8 in mild steel.</td>
+<td width="50%" valign="top"><img src="docs/angled.gif" alt="A 9 mm bullet sliding along a steel plate after an angled hit" width="100%"><br><b>Deflected:</b> 9 mm hitting 1/8 in AR500 at 45°.</td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/three.gif" alt="Three bullets hitting one sheet, one after the other" width="100%"><br><b>Three shots</b> on one sheet of UHMWPE backed with 7075 aluminum, each hitting what the last one left.</td>
+<td width="50%" valign="top"><img src="docs/playback.jpg" alt="The app playing back a finished run" width="100%"><br><b>The app:</b> settings on the left, playback and event timeline in the middle, results on the right.</td>
+</tr>
+</table>
 
 ## What you need
 
