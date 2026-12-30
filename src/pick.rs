@@ -10,9 +10,10 @@ pub struct Item<'a> { pub key: &'a str, pub name: &'a str, pub group: &'a str, p
 pub const SOUND: f64 = 340.3;
 pub fn pace(v: f64) -> String { let m = v / SOUND; if m < 1. { format!("subsonic, Mach {m:.2}") } else { format!("supersonic, Mach {m:.1}") } }
 const BULLET: [&str; 5] = ["All", "Subsonic", "Supersonic", "Armor piercing", "Hollow point"];
-fn tags(b: &Bullet, l: &Library) -> u32 { let hard = |k: &str| l.mat(k).is_some_and(|m| m.get("A") >= 1000.); (if b.v < SOUND { 2 } else { 4 }) | if !b.pen.is_empty() && hard(&b.pen) { 8 } else { 0 } | if b.cav_d > 0. { 16 } else { 0 } }
-const MATERIAL: [&str; 6] = ["All", "Steel", "Light metal", "Ceramic", "Fiber", "Soft"];
-fn kind(m: &Material) -> u32 { let g = m.text("group"); if m.kind() == "fibre" { 16 } else if m.kind() == "ceramic" { 8 } else if m.kind() == "foam" { 32 } else if g == "Steel" { 2 } else if g == "Aluminum and magnesium" || g == "Titanium" { 4 } else if g.starts_with("Plastic") || g.starts_with("Soft") { 32 } else if g.is_empty() { if m.get("rho") > 6. { 2 } else if m.get("rho") > 1.6 { 4 } else { 32 } } else { 0 } }
+/// A bullet is armor piercing if it is listed as one or has a hard insert; some, such as the 4.6 mm DM11, are hard all the way through and have none.
+fn tags(b: &Bullet, l: &Library) -> u32 { let hard = |k: &str| l.mat(k).is_some_and(|m| m.get("A") >= 1000.); (if b.v < SOUND { 2 } else { 4 }) | if b.group == "Armor piercing" || !b.pen.is_empty() && hard(&b.pen) { 8 } else { 0 } | if b.cav_d > 0. || b.name.contains("HP") { 16 } else { 0 } }
+const MATERIAL: [&str; 7] = ["All", "Steel", "Light metal", "Heavy metal", "Ceramic", "Fiber", "Soft"];
+fn kind(m: &Material) -> u32 { let g = m.text("group"); if m.kind() == "fibre" { 32 } else if m.kind() == "ceramic" { 16 } else if m.kind() == "foam" { 64 } else if g == "Steel" { 2 } else if g == "Aluminum and magnesium" || g == "Titanium" { 4 } else if g.starts_with("Plastic") || g.starts_with("Soft") { 64 } else if g.starts_with("Heavy") { if m.name().to_lowercase().contains("steel") { 2 } else { 8 } } else if m.get("rho") > 8.2 { 8 } else if m.get("rho") > 6. { 2 } else if m.get("rho") > 1.6 { 4 } else { 64 } }
 
 /// the chosen key, if a choice was made just now
 pub fn list(ui: &mut Ui, id: &str, width: f32, shown: &str, chips: &[&str], items: Vec<Item>, now: &str) -> Option<String> {
@@ -40,4 +41,15 @@ pub fn material(ui: &mut Ui, l: &Library, id: &str, width: f32, now: &mut String
     let mut v: Vec<Item> = none.then_some(Item { key: "", name: "None", group: "", note: String::new(), color: None, tags: !0, more: "", tip: "" }).into_iter().collect(); let mut m: Vec<Item> = l.materials.iter().map(|(k, m)| Item { key: k, name: m.name(), group: if m.custom() { "My materials" } else if m.text("group").is_empty() { "From this run" } else { m.text("group") }, note: format!("{:.2} g/cm³, {}", m.get("rho"), m.text("confidence")), color: Some(c(m)), tags: kind(m), more: "", tip: m.text("source") }).collect();
     let mut order: Vec<&str> = vec![]; for x in &m { if !order.contains(&x.group) { order.push(x.group) } } m.sort_by_key(|x| (x.group != "My materials", order.iter().position(|g| *g == x.group))); v.extend(m);
     match list(ui, id, width, &shown, &MATERIAL, v, now) { Some(k) => { *now = k; true } None => false }
+}
+
+#[cfg(test)] mod tests {
+    use super::*;
+    /// nothing in the library may be missing from the tab it belongs to
+    #[test] fn every_tab_is_complete() {
+        let l = Library::load(std::path::Path::new("none")); let miss = |f: &dyn Fn(&Bullet) -> bool, t: usize| l.bullets.iter().filter(|b| f(&b.1) && tags(&b.1, &l) >> t & 1 == 0).map(|b| b.1.name.clone()).collect::<Vec<_>>(); let none: Vec<String> = vec![];
+        assert_eq!(miss(&|b| b.group == "Armor piercing" || b.name.ends_with(" AP"), 3), none); assert_eq!(miss(&|b| b.name.contains("HP"), 4), none); assert_eq!(miss(&|b| b.name.contains("subsonic"), 1), none);
+        assert_eq!(l.materials.iter().filter(|m| kind(&m.1) == 0).map(|m| m.1.name().to_string()).collect::<Vec<_>>(), none);
+        assert!(l.materials.iter().all(|m| kind(&m.1).trailing_zeros() < MATERIAL.len() as u32));
+    }
 }
