@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 /// Folder with `data` and `examples`: where the program is, or the project when it was started from the build folder.
 fn root() -> PathBuf {
     let e = std::env::current_exe().unwrap_or_default(); let d = e.parent().unwrap_or(Path::new(".")).to_path_buf();
-    let up = |n: usize| d.ancestors().nth(n).filter(|p| p.join("Cargo.toml").exists()).map(Path::to_path_buf); if d.join("data").is_dir() || d.join("examples").is_dir() { d } else { up(2).or(up(3)).unwrap_or(d) }
+    let built = d.components().any(|c| c.as_os_str() == "target"); // cargo makes its own `examples` folder there, so the project comes first
+    [2, 3].iter().filter_map(|&n| d.ancestors().nth(n)).find(|p| built && p.join("Cargo.toml").exists()).map(Path::to_path_buf).unwrap_or(d)
 }
 
 fn run(cfg: &Path, out: &Path) -> Result<()> {

@@ -9,17 +9,18 @@ pub struct Point { pub v: f64, pub vr: f64, pub verdict: String, pub bulge: f64,
 #[derive(Clone, Debug, Default, Serialize, Deserialize)] #[serde(default)]
 pub struct Limit { pub points: Vec<Point>, pub status: String, pub note: Option<String>, pub limit: Option<f64>, pub spread: Option<f64> }
 #[derive(Clone, Debug, Default)]
-pub struct Summary { pub example: bool, pub id: String, pub name: String, pub search: bool, pub parent: Option<String>, pub created: f64, pub status: String, pub progress: f64, pub result: Option<Outcome>, pub limit: Option<Limit>, pub error: Option<String>, pub frames: usize, pub areal: f64, pub weight: f64, pub wall: f64, pub standoff: f64, pub dx: f64 }
+pub struct Summary { pub example: bool, pub id: String, pub name: String, pub search: bool, pub parent: Option<String>, pub created: f64, pub status: String, pub progress: f64, pub result: Option<Outcome>, pub limit: Option<Limit>, pub error: Option<String>, pub frames: usize, pub areal: f64, pub weight: f64, pub wall: f64, /// size of the run's folder on disk
+    pub bytes: u64, pub standoff: f64, pub dx: f64 }
 
 #[derive(Default)] struct Now { queue: VecDeque<String>, cur: Option<String>, parent: Option<String>, child: Option<Child> }
-pub struct Store { pub dir: PathBuf, examples: PathBuf, now: Mutex<Now>, pub runs: Mutex<Vec<Summary>>, cache: Mutex<HashMap<String, (SystemTime, Meta)>>, cfgs: Mutex<HashMap<String, Config>>, wake: Mutex<Option<egui::Context>> }
+pub struct Store { pub dir: PathBuf, examples: PathBuf, now: Mutex<Now>, pub runs: Mutex<Vec<Summary>>, cache: Mutex<HashMap<String, (SystemTime, Meta)>>, sizes: Mutex<HashMap<String, (Option<SystemTime>, u64)>>, cfgs: Mutex<HashMap<String, Config>>, wake: Mutex<Option<egui::Context>> }
 
 fn now() -> f64 { SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs_f64() }
 fn json<T: for<'a> Deserialize<'a>>(p: &Path) -> Option<T> { for _ in 0..10 { match std::fs::read(p) { Ok(b) => match serde_json::from_slice(&b) { Ok(v) => return Some(v), Err(_) => std::thread::sleep(Duration::from_millis(15)) }, Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None, Err(_) => std::thread::sleep(Duration::from_millis(15)) } } None }
 
 impl Store {
     pub fn open(dir: PathBuf, examples: PathBuf) -> Arc<Store> {
-        let _ = std::fs::create_dir_all(&dir); let s = Arc::new(Store { dir, examples, now: Default::default(), runs: Default::default(), cache: Default::default(), cfgs: Default::default(), wake: Default::default() }); s.scan();
+        let _ = std::fs::create_dir_all(&dir); let s = Arc::new(Store { dir, examples, now: Default::default(), runs: Default::default(), cache: Default::default(), sizes: Default::default(), cfgs: Default::default(), wake: Default::default() }); s.scan();
         let a = s.clone(); std::thread::spawn(move || a.work()); let a = s.clone(); std::thread::spawn(move || loop { std::thread::sleep(Duration::from_millis(700)); if a.scan() { if let Some(c) = &*a.wake.lock().unwrap() { c.request_repaint() } } }); s
     }
     /// folder of a run or an example
@@ -68,10 +69,14 @@ impl Store {
             let d = e.path(); if !d.is_dir() { continue } let id = e.file_name().to_string_lossy().to_string(); let Some(c) = self.config(&id) else { continue };
             let mp = d.join("meta.json"); let tm = std::fs::metadata(&mp).and_then(|m| m.modified()).ok();
             let m = tm.and_then(|t| { let mut ca = self.cache.lock().unwrap(); if ca.get(&id).is_none_or(|x| x.0 != t) { let mut m: Meta = match json(&mp) { Some(m) => m, None if t.elapsed().is_ok_and(|e| e.as_secs() > 5) => Meta::default(), None => return None }; let n = m.frames.len(); m.frames.clear(); m.n = n; m.materials.clear(); ca.insert(id.clone(), (t, m)); } ca.get(&id).map(|x| x.1.clone()) });
+            // the folder only grows while the run is being calculated, so its size is looked up again when the summary file changes
+            let bytes = { let mut z = self.sizes.lock().unwrap(); match z.get(&id) { Some(q) if q.0 == tm && cur.as_deref() != Some(&id) => q.1, _ => { let n = std::fs::read_dir(&d).into_iter().flatten().flatten().filter_map(|f| f.metadata().ok()).filter(|m| m.is_file()).map(|m| m.len()).sum(); z.insert(id.clone(), (tm, n)); n } } };
             let limit: Option<Limit> = if c.kind == "limit" { json(&d.join("limit.json")) } else { None }; let error = std::fs::read_to_string(d.join("error.txt")).ok(); let live = cur.as_deref() == Some(&id) || par.as_deref() == Some(&id); let done = m.as_ref().is_some_and(|m| m.result.is_some());
             let st = if example && !done { "example" } else if error.is_some() { "error" } else if queue.contains(&id) { "queued" } else if live { "running" } else if done { "done" } else if d.join("cancel").exists() { "cancelled" } else if let Some(l) = &limit { if l.status == "running" { "interrupted" } else { &l.status } } else { "interrupted" }.to_string();
-            let m = m.unwrap_or_default(); out.push(Summary { example, id, name: c.name.clone(), search: c.kind == "limit", parent: c.parent.clone(), created: c.created, status: st, progress: m.progress, result: m.result, limit, error, frames: m.n, areal: m.areal, weight: m.weight, wall: m.wall, standoff: c.standoff, dx: c.dx });
+            let m = m.unwrap_or_default(); out.push(Summary { bytes, example, id, name: c.name.clone(), search: c.kind == "limit", parent: c.parent.clone(), created: c.created, status: st, progress: m.progress, result: m.result, limit, error, frames: m.n, areal: m.areal, weight: m.weight, wall: m.wall, standoff: c.standoff, dx: c.dx });
         }
-        out.sort_by(|a, b| a.example.cmp(&b.example).then(if a.example { a.id.cmp(&b.id) } else { b.created.total_cmp(&a.created) })); let mut r = self.runs.lock().unwrap(); let key = |v: &[Summary]| v.iter().map(|s| (s.id.clone(), s.status.clone(), s.frames, s.limit.as_ref().map_or(0, |l| l.points.len()))).collect::<Vec<_>>(); let ch = key(&r) != key(&out); *r = out; ch
+        // a speed search takes the room and time of all its shots
+        for i in 0..out.len() { if out[i].search { let id = out[i].id.clone(); let (b, w) = out.iter().filter(|q| q.parent.as_deref() == Some(&id)).fold((0, 0.0), |a, q| (a.0 + q.bytes, a.1 + q.wall)); out[i].bytes += b; out[i].wall = w } }
+        out.sort_by(|a, b| a.example.cmp(&b.example).then(if a.example { a.id.cmp(&b.id) } else { b.created.total_cmp(&a.created) })); let mut r = self.runs.lock().unwrap(); let key = |v: &[Summary]| v.iter().map(|s| (s.id.clone(), s.status.clone(), s.frames, s.bytes, s.limit.as_ref().map_or(0, |l| l.points.len()))).collect::<Vec<_>>(); let ch = key(&r) != key(&out); *r = out; ch
     }
 }

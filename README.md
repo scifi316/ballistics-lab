@@ -87,7 +87,9 @@ Scroll on the timeline to zoom, right-drag to move along it, double-click to see
 | Up, Down | previous or next event |
 | Home, End | start or end |
 
-In the 3D view, drag to turn, scroll to zoom and right-drag to move. Runs are kept in `data\runs`; delete them from the app. Images and videos go to `exports` (MP4 if [ffmpeg](https://ffmpeg.org) is installed, otherwise AVI).
+In the 3D view, drag to turn, scroll to zoom and right-drag to move.
+
+Runs are kept in `data\runs`. The run list shows how much storage each one uses and how long it took to calculate, with the total next to **Runs**; **Compare** shows the same as columns. Delete runs you no longer need from the app. Images and videos go to `exports` (MP4 if [ffmpeg](https://ffmpeg.org) is installed, otherwise AVI).
 
 ## Examples
 
