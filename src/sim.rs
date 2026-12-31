@@ -114,7 +114,7 @@ const NS: f64 = 1.3e-9;
 pub struct Sim { pub s: Setup, pub gpu: Gpu, pub n: usize, /// bullet particles come first
     pub nb: usize, pub lat: Lattice, /// armour layers from front to back, then skin and flesh of the head
     pub slabs: Vec<Slab>, /// number of armour layers
-    pub na: usize, pub stage: usize, pub t: f64, pub dt: f64, pub steps: u64, pub blocks: usize, left: i32, calls: u32, bond: (Vec<i32>, Vec<f32>, Vec<i32>), pub armour_mass: f64, pub time: Option<[f64; 12]> }
+    pub na: usize, pub stage: usize, pub t: f64, pub dt: f64, pub steps: u64, pub blocks: usize, left: i32, calls: u32, bond: (Vec<i32>, Vec<f32>, Vec<i32>), pub armour_mass: f64, pub top: f64, pub time: Option<[f64; 12]> }
 
 /// see `Sim::geometry`
 struct Geo { sp: (Vec<usize>, Vec<usize>), new: Lattice, px: Vec<usize>, py: Vec<usize>, from: Vec<u32>, slabs: Vec<Slab> }
@@ -160,7 +160,7 @@ impl Sim {
         let n = c[0].len(); if n > i32::MAX as usize / 4 { bail!("Too many particles") }
         for k in [col::J, col::B0, col::B0 + 1, col::B0 + 2, col::A10, col::A20 + 1] { c[k] = vec![1.0; n] } c[col::T] = vec![293.0; n]; for i in 0..3 { c[col::VX + i].resize(n, 0.0) }
         c[col::AUX] = c[col::INFO].iter().map(|q| (s.mats[(q.to_bits() & 255) as usize].kind() == "foam") as u8 as f32).collect(); c[col::PID] = (0..n).map(|i| f32::from_bits(i as u32)).collect();
-        let gpu = Gpu::new(); let dt = s.dt; let mut o = Sim { s, gpu, n, nb, lat, slabs, na, stage: 0, t: 0.0, dt, steps: 0, blocks: 0, left: 0, calls: 0, bond, armour_mass, time: None };
+        let gpu = Gpu::new(); let dt = s.dt; let mut o = Sim { s, gpu, n, nb, lat, slabs, na, stage: 0, t: 0.0, dt, steps: 0, blocks: 0, left: 0, calls: 0, bond, armour_mass, time: None, top: 0.0 };
         o.gpu.mats(&o.s.mats.iter().map(Mat::new).collect::<Vec<_>>())?; o.send_grid()?; o.upload(&c)?; Ok(o)
     }
     fn upload(&mut self, c: &[Vec<f32>]) -> Result<()> { self.gpu.particles(self.n, c, self.dt)?; self.gpu.bonds(&self.bond.0, &self.bond.1, &self.bond.2) }
@@ -170,23 +170,28 @@ impl Sim {
         let mask = px.iter().flat_map(|&x| py.iter().map(move |&y| (s.sheet.sdf(x, y) > -rim) as i32)).collect();
         // Flesh flows around a bullet. Touching late keeps it from being pushed aside a cell too early, which would add drag.
         let mut fill = vec![0.75f32; s.grp.len()]; for l in &self.slabs { if let Some(v) = s.mats[l.m].opt("fill") { for &(x, y) in &l.cols { let f = l.fld[self.lat.at(x as usize, y as usize)] as usize; fill[f] = fill[f].max(v as f32) } } }
+        // fields of one material, or of materials that weigh the same: their volume follows from mass and pressure. Foam crushes, so it is measured like a mix.
+        let mut of = vec![vec![]; s.grp.len()]; for l in &self.slabs { for &(x, y) in &l.cols { let f = l.fld[self.lat.at(x as usize, y as usize)] as usize; if !of[f].contains(&l.m) { of[f].push(l.m) } } }
+        let (mut rho, mut bulk) = (vec![0f32; of.len()], vec![0f32; of.len()]); for (f, m) in of.iter().enumerate() { if m.is_empty() || m.iter().any(|&m| s.mats[m].kind() == "foam") { continue } let r: Vec<f64> = m.iter().map(|&m| s.mats[m].get("rho")).collect(); let (lo, hi) = r.iter().fold((f64::MAX, 0f64), |a, &r| (a.0.min(r), a.1.max(r))); if hi > 1.06 * lo { continue }
+            rho[f] = ((lo + hi) / 2.0) as f32; bulk[f] = m.iter().map(|&m| { let m = &s.mats[m]; if m.kind() == "ceramic" { m.get("K1") } else { m.get("rho") * m.get("c0").powi(2) } }).fold(f64::MAX, f64::min) as f32 }
         self.gpu.grid(&Grid { k: [kx.clone(), ky.clone(), s.kz.clone()], nf: s.grp.len(), dx: s.cfg.dx, sx: if s.symx { 5 } else { -1 }, sy: if s.symy { 5 } else { -1 }, mu: s.cfg.friction, clamp: match s.cfg.edge.as_str() { "free" => 0, "clamped" => 1, _ => 2 },
-            cz1: s.back + 2.0 * s.cfg.dx, hf: if s.head.is_some() { s.grp.len() as i32 - 1 } else { 0 }, mask, grp: s.grp.clone(), fill })
+            cz1: s.back + 2.0 * s.cfg.dx, hf: if s.head.is_some() { s.grp.len() as i32 - 1 } else { 0 }, mask, grp: s.grp.clone(), fill, rho, bulk })
     }
-    pub fn fire(&mut self, k: usize) -> Result<()> { let q = &self.s.shots[k]; self.gpu.fire(q.start, q.start + q.n)?; self.left = 0; self.calls = 0; Ok(()) }
+    pub fn fire(&mut self, k: usize) -> Result<()> { let q = &self.s.shots[k]; self.gpu.fire(q.start, q.start + q.n)?; self.left = 0; self.calls = 0; self.top = 0.0; Ok(()) }
     /// damp the panel to rest, as it would be when a follow-up shot arrives
     pub fn settle(&mut self, us: f64, zmax: f64) -> Result<()> {
         self.gpu.damp((-self.dt / 4.0).exp())?; self.step((us / self.dt) as usize)?; self.gpu.damp(1.0)?; self.gpu.settle(self.s.front - 1.5, zmax)?; self.gpu.affine()?; self.left = 0; Ok(())
     }
+    /// Steps until the next look at where the particles are. Nobody may leave the room kept free around it: one cell, which allows for a particle at rest that is
+    /// struck by the bullet, and more for those that are faster already.
+    pub fn every(&self) -> f64 { let v0 = self.s.shots.iter().map(|q| q.v).fold(0.0, f64::max); let v = if self.top > 0.0 { (2.0 * self.top).min(1.2 * v0) } else { 1.2 * v0 }; (0.9 * self.s.cfg.dx / (v.max(1e-3) * self.dt)).clamp(1.0, 24.0).floor() }
     pub fn step(&mut self, k: usize) -> Result<()> {
         for q in 0..k {
             if self.left <= 0 {
-                let t = std::time::Instant::now(); let (v, b) = self.gpu.rebin(self.calls % every() == 0)?; self.calls += 1; self.blocks = b; if let Some(p) = &mut self.time { self.gpu.sync()?; p[11] += t.elapsed().as_secs_f64() }
+                let t = std::time::Instant::now(); let k = self.every(); let order = self.calls == 0 || self.calls >= tidy(); if order { self.calls = 0 } let (v, b) = self.gpu.rebin(order, 2.0 * k * self.dt)?; self.left = k as i32; self.blocks = b; self.top = v as f64; if let Some(p) = &mut self.time { self.gpu.sync()?; p[11] += t.elapsed().as_secs_f64() }
                 if !v.is_finite() { bail!(Unstable) }
-                // one spare node each side: nobody may cross a full cell before the next call, even at twice today's top speed
-                self.left = (0.9 * self.s.cfg.dx / (2.0 * (v as f64).max(1e-3) * self.dt)).clamp(1.0, 24.0) as i32;
             }
-            self.left -= 1; let full = self.left == 0 || q == k - 1;
+            self.left -= 1; self.calls += 1; let full = self.left == 0 || q == k - 1;
             for i in 0..gpu::STAGES.len() { let t = std::time::Instant::now(); self.gpu.stage(i, full)?; if let Some(p) = &mut self.time { self.gpu.sync()?; p[i] += t.elapsed().as_secs_f64() } }
             self.t += self.dt; self.steps += 1;
         }
@@ -246,4 +251,5 @@ impl Sim {
 #[derive(Debug)] pub struct Unstable;
 impl std::fmt::Display for Unstable { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { write!(f, "The simulation went unstable; try a finer grid") } }
 impl std::error::Error for Unstable {}
-fn every() -> u32 { std::env::var("BL_ORDER").ok().and_then(|v| v.parse().ok()).unwrap_or(3) }
+/// steps between two sorts of the particles
+fn tidy() -> u32 { std::env::var("BL_ORDER").ok().and_then(|v| v.parse().ok()).unwrap_or(15) }

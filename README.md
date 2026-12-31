@@ -221,12 +221,12 @@ Speed at which the projectile starts to go through (speed range halved five time
 |---|---|---|---|
 | 20 mm blunt steel, 12 mm Weldox 460E | 184.5 m/s | 186 (+1 %) | yes, shear band |
 | 36 mm steel disc, 10 mm 7075-T651 | 194 m/s | 207 (+6 %) | yes, shear band |
-| 36 mm steel disc, 5 mm 7075-T651 | 133 m/s | 164 (+23 %) | yes, shear band |
-| .30-06 M2 AP, 14.2 mm titanium Grade 5, at a 0.4 mm grid | 704.5 m/s | 690 (-2 %) | yes, no shear band term |
+| 36 mm steel disc, 5 mm 7075-T651 | 133 m/s | 160 (+20 %) | yes, shear band |
+| .30-06 M2 AP, 14.2 mm titanium Grade 5, at a 0.4 mm grid | 704.5 m/s | 670 (-5 %) | yes, no shear band term |
 | 14.7 mm blunt titanium rod, 112 g, 6.35 mm titanium Grade 5 | 138 to 185 m/s | 136 | yes, no shear band term |
 | 12.7 mm blunt titanium cylinder, 3.8 mm 2024-T3 | 189 m/s | 206 (+9 %) | no |
 | 9 mm FMJ, 2 mm steel sheet | 332 m/s | 325 (-2 %) | no |
-| 17 gr fragment, 4.1 mm UHMWPE | 565 m/s | 601 (+6 %) | yes, fiber strain |
+| 17 gr fragment, 4.1 mm UHMWPE | 565 m/s | 585 (+4 %) | yes, fiber strain |
 | 20 mm fragment, 10 mm UHMWPE | 394 m/s | 408 (+4 %) | yes, fiber strain |
 | 20 mm fragment, 20 mm UHMWPE | 620 m/s | 485 (-22 %) | no |
 
@@ -238,8 +238,8 @@ Back-face bulge of UHMWPE (`check bulge zhu,arl9,arlb 0.8`):
 | Test | Measured | Simulated | Used for tuning |
 |---|---|---|---|
 | 9 mm at 335 m/s, 11 mm thick, 300 mm panel | 14.6 mm at 400 µs | 14.4 mm at 400 µs | yes, ply shear and sliding |
-| 9 mm FMJ at 436 m/s, 10.7 kg/m², 380 mm panel | 16.3 to 17.1 mm | 17.0 mm | no |
-| 5.56 mm steel ball at 406 m/s, 254 mm panel | 3.3 mm | 3.3 mm | no |
+| 9 mm FMJ at 436 m/s, 10.7 kg/m², 380 mm panel | 16.3 to 17.1 mm | 17.1 mm | no |
+| 5.56 mm steel ball at 406 m/s, 254 mm panel | 3.3 mm | 3.2 mm | no |
 
 The ball test does not state its panel weight; the weight of the other panels in that report was assumed.
 
@@ -257,6 +257,7 @@ Also checked (`check physics`): momentum is conserved to 0.001 %, the pressure w
 - **Small UHMWPE tiles.** The bulge tests above used panels of 254 mm and up. In the model an 85 mm tile resting on a frame is dragged inward and bulges far more than a large sheet. That makes sense, but no test here confirms the amount.
 - **UHMWPE hit by the .44 Magnum.** All bulge tests are 9 mm or smaller.
 - **Thin titanium.** Version 1.0 made Grade 5 titanium up to 39 % too weak. Since 1.1 it is checked at 6.35 and 14.2 mm, but not on thinner sheet, and finer grids still make it somewhat weaker. Runs calculated with 1.0 keep their old result; run them again.
+- **Stacks of four or more layers from versions up to 1.2.1.** Bullet and layers could sink into each other there, because layers that share a group were given their average density. In four .50 BMG runs the outcome stayed the same and the bulge changed by up to 14 %. Such runs keep their old result; run them again.
 - **Carbide cores and armor-piercing bullets.** Weights, speeds and core weights are published, other dimensions are estimated. None of these bullets except the .30-06 M2 AP is compared with a test here.
 - Materials marked "unconfirmed" use constants quoted from memory; "estimate" means an engineering guess. That covers aramid, glass and carbon fiber, foam, plastics, rubber, wood, bone and many of the alloys. In particular the untuned laminates look weak.
 - Layers thinner than two or three grid cells bend only approximately. Glue strength is approximate.

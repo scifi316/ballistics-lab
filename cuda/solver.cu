@@ -24,7 +24,7 @@ struct Grid {
     float dx, inv; int sx, sy; float mu; int clamp; float cz1, damp; int hf, ng;      // hf: velocity field of the head behind the armour, 0 = none
     float *kx, *ky, *kz, *px, *py, *pz, *wx, *wy, *wz;
     int *lx, *ly, *lz, *mask, *slot;
-    int grp[16]; float fill[16];     // fill: share of a cell two fields must fill before they touch
+    int grp[16]; float rho[16], bulk[16], fill[16];     // density and stiffness of a field of one material, else 0     // fill: share of a cell two fields must fill before they touch
 };
 struct Part { float* c[NCOL]; };
 
@@ -81,15 +81,24 @@ DEV Ax axis(float x, const float* K, const float* X, const int* lut, float inv) 
 }
 
 // ------------------------------------------------------------------ bookkeeping, every few steps
-__global__ void k_mark(int n, Part p, Grid g, int* flag, float* vmax) {
-    ID; const unsigned q = INF(i); if (q & IDLE) return;
-    const int cx = cellof(F(X), g.kx, g.lx, g.inv), cy = cellof(F(Y), g.ky, g.ly, g.inv), cz = cellof(F(Z), g.kz, g.lz, g.inv), f = (q >> 8) & 255;
-    const float v = sqrtf(F(VX) * F(VX) + F(VY) * F(VY) + F(VZ) * F(VZ)); if (v > *vmax) atomicMax((int*)vmax, __float_as_int(v));
-    for (int a = 0; a < 2; a++) for (int b = 0; b < 2; b++) for (int c = 0; c < 2; c++) {
-        const int m = ((f * g.bx + ((cx - 2 + 4 * a) >> 2)) * g.by + ((cy - 2 + 4 * b) >> 2)) * g.bz + ((cz - 2 + 4 * c) >> 2);
-        if (!flag[m]) flag[m] = 1;
+// reach: longest way a particle may go before the next call, per unit of speed. Fast ones get more spare room around them.
+__global__ void k_mark(int n, Part p, Grid g, float reach, int* flag, float* vmax) {
+    ID; const unsigned q = INF(i); if (q & IDLE) return; const int f = (q >> 8) & 255;
+    const float v = sqrtf(F(VX) * F(VX) + F(VY) * F(VY) + F(VZ) * F(VZ)), r = reach * v; if (v > *vmax) atomicMax((int*)vmax, __float_as_int(v));
+    int lo[3], hi[3]; const float* K[3] = {g.kx, g.ky, g.kz}; const int* L[3] = {g.lx, g.ly, g.lz}; const int N[3] = {g.nx, g.ny, g.nz};
+    for (int d = 0; d < 3; d++) {
+        const float x = p.c[X + d][i]; const int c = cellof(x, K[d], L[d], g.inv); lo[d] = c - 2; hi[d] = c + 2;
+        if (r > .9f * g.dx) { lo[d] = min(lo[d], cellof(fmaxf(x - r, K[d][1]), K[d], L[d], g.inv) - 1); hi[d] = max(hi[d], cellof(fminf(x + r, .5f * (K[d][N[d] - 2] + K[d][N[d] - 1])), K[d], L[d], g.inv) + 1); }
+        lo[d] = max(lo[d], 0) >> 2; hi[d] = min(hi[d], N[d] - 1) >> 2;
     }
+    for (int a = lo[0]; a <= hi[0]; a++) for (int b = lo[1]; b <= hi[1]; b++) for (int c = lo[2]; c <= hi[2]; c++) { const int m = ((f * g.bx + a) * g.by + b) * g.bz + c; if (!flag[m]) flag[m] = 1; }
 }
+#ifdef CHECK_ROOM
+__global__ void k_lost(int n, Part p, Grid g, int* out) {   // particles that went further than expected since the last call
+    ID; const unsigned q = INF(i); if (q & IDLE) return; const int cx = cellof(F(X), g.kx, g.lx, g.inv), cy = cellof(F(Y), g.ky, g.ly, g.inv), cz = cellof(F(Z), g.kz, g.lz, g.inv), f = (q >> 8) & 255;
+    for (int a = -1; a < 2; a += 2) for (int b = -1; b < 2; b += 2) for (int c = -1; c < 2; c += 2) if (node(g, f, cx + a, cy + b, cz + c) < 64) { atomicAdd(out, 1); return; }
+}
+#endif
 __global__ void k_slots(int n, const int* flag, int* slot, int* list) { ID; const int s = slot[i] + 1; if (flag[i]) { slot[i] = s; list[s] = i; } else slot[i] = 0; }
 __global__ void k_cflag(int n, Grid g, int* cf) { ID; int c = 0; for (int f = 0; f < g.nf; f++) c += g.slot[f * g.nb3 + i] > 0; cf[i] = c > 1; }
 __global__ void k_key(int n, Part p, Grid g, unsigned top, unsigned* key, unsigned* ord) {
@@ -122,7 +131,7 @@ __global__ void k_p2g(int n, Part p, Grid g, float dt, float4* gv, const float2*
     const int t = blockIdx.x * blockDim.x + threadIdx.x, i = min(t, n - 1); const unsigned q = INF(i); const bool on = t < n && !(q & IDLE);
     const int f = (q >> 8) & 255; const Mat& mt = MT[q & 255];
     const Ax x = axis(F(X), g.kx, g.px, g.lx, g.inv), y = axis(F(Y), g.ky, g.py, g.ly, g.inv), z = axis(F(Z), g.kz, g.pz, g.lz, g.inv);
-    const float vol = F(VOL), m = on ? vol * mt.rho : 0, room = on ? vol * F(J) : 0;
+    const float vol = F(VOL), m = on ? vol * mt.rho : 0, room = on ? vol * F(J) : 0; const bool mixed = __any_sync(0xffffffffu, on && g.rho[f] == 0);   // only these need their volume added up
     float3 mv = m * make_float3(F(VX), F(VY), F(VZ)), c0 = make_float3(F(C0), F(C1), F(C2)), c1 = make_float3(F(C3), F(C4), F(C5)), c2 = make_float3(F(C6), F(C7), F(C8));
     int key = -1;
     if (on) {
@@ -143,10 +152,11 @@ __global__ void k_p2g(int n, Part p, Grid g, float dt, float4* gv, const float2*
                 const float w = wab * z.w[c]; float q0 = w * (vb.x + z.d[c] * c2.x), q1 = w * (vb.y + z.d[c] * c2.y), q2 = w * (vb.z + z.d[c] * c2.z), q3 = w * m, q4 = w * room;
                 for (int s = 0; s < steps; s++) {
                     const int o = 1 << s; const bool take = run >= o;
-                    const float t0 = __shfl_down_sync(all, q0, o), t1 = __shfl_down_sync(all, q1, o), t2 = __shfl_down_sync(all, q2, o), t3 = __shfl_down_sync(all, q3, o), t4 = __shfl_down_sync(all, q4, o);
-                    if (take) { q0 += t0; q1 += t1; q2 += t2; q3 += t3; q4 += t4; }
+                    const float t0 = __shfl_down_sync(all, q0, o), t1 = __shfl_down_sync(all, q1, o), t2 = __shfl_down_sync(all, q2, o), t3 = __shfl_down_sync(all, q3, o);
+                    if (take) { q0 += t0; q1 += t1; q2 += t2; q3 += t3; }
+                    if (mixed) { const float t4 = __shfl_down_sync(all, q4, o); if (take) q4 += t4; }
                 }
-                if (write) { const int at = nb.at(x.c - 1 + a, y.c - 1 + b, z.c - 1 + c); float* o = (float*)&gv[at]; atomicAdd(gm + at, q4); atomicAdd(o, q0); atomicAdd(o + 1, q1); atomicAdd(o + 2, q2); atomicAdd(o + 3, q3); }
+                if (write) { const int at = nb.at(x.c - 1 + a, y.c - 1 + b, z.c - 1 + c); float* o = (float*)&gv[at]; if (mixed) atomicAdd(gm + at, q4); atomicAdd(o, q0); atomicAdd(o + 1, q1); atomicAdd(o + 2, q2); atomicAdd(o + 3, q3); }
             }
         }
     }
@@ -160,13 +170,17 @@ __global__ void k_fold(int n, Grid g, int ax, int unfold, float4* gv, float* gm)
     if (!unfold) {
         if (b >= 64 && a >= 64) { const float4 q = gv[a]; float4 r = gv[b]; r.x += mx * q.x; r.y += my * q.y; r.z += q.z; r.w += q.w; gv[b] = r; gm[b] += gm[a]; }
         if (c >= 64) { const float4 q = gv[c]; gv[c] = make_float4(ax ? 2 * q.x : 0, ax ? 0 : 2 * q.y, 2 * q.z, 2 * q.w); gm[c] *= 2; }
-        if (a >= 64) gm[a] = b >= 64 ? gm[b] : 0;
     }
     if (a >= 64) { const float4 q = b >= 64 ? gv[b] : make_float4(0, 0, 0, 0); gv[a] = make_float4(mx * q.x, my * q.y, q.z, q.w); }
 }
-__global__ void k_normalize(int n, Grid g, float4* gv, float2* pc) {
-    ID; const int m = 64 + i; const float4 q = gv[m]; pc[m] = make_float2(0, 0);
+__global__ void k_normalize(int n, Grid g, const int* list, float4* gv, float* gm, float2* pc) {
+    ID; const int m = 64 + i, f = list[1 + (i >> 6)] / g.nb3; const float4 q = gv[m];
+    if (g.rho[f] > 0 && q.w > 1e-12f) { const float2 a = pc[m]; gm[m] = q.w / (g.rho[f] * (1 + (a.y > 0 ? fmaxf(a.x / a.y, 0) / g.bulk[f] : 0))); }     // volume under pressure
+    pc[m] = make_float2(0, 0);
     if (q.w > 1e-12f) { const float s = g.damp / q.w; gv[m] = make_float4(q.x * s, q.y * s, q.z * s, q.w); } else gv[m] = make_float4(0, 0, 0, 0);
+}
+__global__ void k_twin(int n, Grid g, int ax, float* gm) {      // volumes beyond a mirror plane
+    ID; const int nu = ax ? g.nx : g.ny, f = i / (nu * g.nz), u = i / g.nz % nu, k = i % g.nz, s = ax ? g.sy : g.sx, a = ax ? node(g, f, u, s - 1, k) : node(g, f, s - 1, u, k), b = ax ? node(g, f, u, s + 1, k) : node(g, f, s + 1, u, k); if (a >= 64) gm[a] = b >= 64 ? gm[b] : 0;
 }
 DEV float3 grad(const Grid& g, const float* gm, int f, int i, int j, int k) {      // direction in which a field's volume fraction rises
     return make_float3((gm[node(g, f, i + 1, j, k)] / g.wx[i + 1] - gm[node(g, f, i - 1, j, k)] / g.wx[i - 1]) * g.wx[i] / (g.px[i + 1] - g.px[i - 1]),
@@ -439,10 +453,10 @@ API bl_particles(Solver* s, int n, const float* const* cols, float dt) {
     for (int k = 0; k < NCOL; k++) { s->p.c[k] = (float*)((char*)s->cols.p + st * k); if (cols[k]) TRY(cudaMemcpy(s->p.c[k], cols[k], (size_t)n * 4, cudaMemcpyHostToDevice)); else TRY(cudaMemset(s->p.c[k], 0, (size_t)n * 4)); }
     s->scratch = (float*)s->spare.p; RUN(k_where, n, (int*)s->p.c[PID], (int*)s->where.p); return 0;
 }
-struct GridIn { int nx, ny, nz, nf; float dx, inv; int sx, sy; float mu; int clamp; float cz1; int hf; const float* k[3]; const int* lut[3]; int nlut[3]; const int* mask; const int* grp; const float* fill; };
+struct GridIn { int nx, ny, nz, nf; float dx, inv; int sx, sy; float mu; int clamp; float cz1; int hf; const float* k[3]; const int* lut[3]; int nlut[3]; const int* mask; const int* grp; const float *fill, *rho, *bulk; };
 API bl_grid(Solver* s, const GridIn* a) {
     Grid& g = s->g; g.nx = a->nx; g.ny = a->ny; g.nz = a->nz; g.nf = a->nf; g.bx = g.nx / 4; g.by = g.ny / 4; g.bz = g.nz / 4; g.nb3 = g.bx * g.by * g.bz; g.dx = a->dx; g.inv = a->inv; g.sx = a->sx; g.sy = a->sy; g.mu = a->mu; g.clamp = a->clamp; g.cz1 = a->cz1; g.hf = a->hf; g.ng = 0; g.damp = 1;
-    for (int f = 0; f < g.nf; f++) { g.grp[f] = a->grp[f]; if (f != g.hf && g.grp[f] > g.ng) g.ng = g.grp[f]; g.fill[f] = a->fill[f]; }
+    for (int f = 0; f < g.nf; f++) { g.grp[f] = a->grp[f]; if (f != g.hf && g.grp[f] > g.ng) g.ng = g.grp[f]; g.fill[f] = a->fill[f]; g.rho[f] = a->rho[f]; g.bulk[f] = a->bulk[f]; }
     const int nn[3] = {g.nx, g.ny, g.nz}; std::vector<float> h; std::vector<int> t; size_t of[9]; size_t ot[4];
     for (int d = 0; d < 3; d++) {
         const float* K = a->k[d]; const int n = nn[d]; of[d * 3] = h.size(); h.insert(h.end(), K, K + n + 1); of[d * 3 + 1] = h.size(); for (int i = 0; i < n; i++) h.push_back((K[i + 1] + K[i]) / 2);
@@ -466,9 +480,12 @@ API bl_dt(Solver* s, float dt) { s->dt = dt; return 0; }
 API bl_damp(Solver* s, float d) { s->g.damp = d; return 0; }
 
 // list the blocks that hold material and sort particles by cell; returns the top speed
-API bl_rebin(Solver* s, int order, float* vmax, int* active) {
+API bl_rebin(Solver* s, int order, float reach, float* vmax, int* active) {
     const Grid& g = s->g; const int n = s->n, nb = g.nb3 * g.nf; int* tiny = (int*)s->tiny.p; TRY(cudaMemset(tiny, 0, 64)); TRY(cudaMemset(s->flag.p, 0, (size_t)nb * 4));
-    RUN(k_mark, n, s->p, g, (int*)s->flag.p, (float*)tiny);
+#ifdef CHECK_ROOM
+    if (s->na) { RUN(k_lost, n, s->p, g, tiny + 2); int k; TRY(cudaMemcpy(&k, tiny + 2, 4, cudaMemcpyDeviceToHost)); if (k) printf("lost %d\n", k); }
+#endif
+    RUN(k_mark, n, s->p, g, reach, (int*)s->flag.p, (float*)tiny);
     size_t b1 = 0, b2 = 0; cub::DeviceScan::ExclusiveSum(nullptr, b1, (int*)s->flag.p, (int*)s->slot.p, nb); 
     { cub::DoubleBuffer<unsigned> k((unsigned*)s->key.p, (unsigned*)s->key2.p), v((unsigned*)s->ord.p, (unsigned*)s->ord2.p); cub::DeviceRadixSort::SortPairs(nullptr, b2, k, v, n, 0, 32); }
     if (s->tmp.need(b1 > b2 ? b1 : b2, 1.2)) return 1;
@@ -500,7 +517,7 @@ API bl_stage(Solver* s, int stage, int full) {
         case CLEAR: RUN(k_clear, na, gv, dv, gm); break;
         case P2G: RUN(k_p2g, nl, s->p, g, s->dt, gv, pc, gm); break;
         case FOLD: case UNFOLD: if (g.sx >= 0) RUN(k_fold, g.nf * g.ny * g.nz, g, 0, stage == UNFOLD, gv, gm); if (g.sy >= 0) RUN(k_fold, g.nf * g.nx * g.nz, g, 1, stage == UNFOLD, gv, gm); break;
-        case NORMALIZE: RUN(k_normalize, na, g, gv, pc); break;
+        case NORMALIZE: RUN(k_normalize, na, g, (int*)s->list.p, gv, gm, pc); if (g.sx >= 0) RUN(k_twin, g.nf * g.ny * g.nz, g, 0, gm); if (g.sy >= 0) RUN(k_twin, g.nf * g.nx * g.nz, g, 1, gm); break;
         case BONDS: if (s->nbond && nc) { RUN(k_zero, 192 * nc, gb); RUN(k_zero, 192 * nc, gl); RUN(k_bond_p2g, s->nbond, s->p, g, (int*)s->where.p, (int*)s->bi.p, (float*)s->bs.p, (int*)s->bp.p, (int*)s->cslot.p, nc, gb); } break;
         case CONTACT: RUN(k_contact, nc * 64, g, s->dt, (int*)s->clist.p + 1, gv, gm, s->nbond > 0, gb, gl, nc); break;
         case EDGES: if (g.clamp) RUN(k_edges, na, g, (int*)s->list.p, gv); break;
