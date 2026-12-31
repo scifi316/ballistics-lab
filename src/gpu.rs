@@ -25,8 +25,8 @@ impl Mat {
     }
 }
 #[repr(C)]
-struct GridIn { nx: c_int, ny: c_int, nz: c_int, nf: c_int, dx: f32, inv: f32, sx: c_int, sy: c_int, mu: f32, clamp: c_int, cz1: f32, hf: c_int, k: [*const f32; 3], lut: [*const i32; 3], nlut: [c_int; 3], mask: *const i32, grp: *const i32, frho: *const f32, fill: *const f32 }
-pub struct Grid { pub k: [Vec<f64>; 3], pub nf: usize, pub dx: f64, pub sx: i32, pub sy: i32, pub mu: f64, pub clamp: i32, pub cz1: f64, pub hf: i32, pub mask: Vec<i32>, pub grp: Vec<i32>, pub frho: Vec<f32>, pub fill: Vec<f32> }
+struct GridIn { nx: c_int, ny: c_int, nz: c_int, nf: c_int, dx: f32, inv: f32, sx: c_int, sy: c_int, mu: f32, clamp: c_int, cz1: f32, hf: c_int, k: [*const f32; 3], lut: [*const i32; 3], nlut: [c_int; 3], mask: *const i32, grp: *const i32, fill: *const f32 }
+pub struct Grid { pub k: [Vec<f64>; 3], pub nf: usize, pub dx: f64, pub sx: i32, pub sy: i32, pub mu: f64, pub clamp: i32, pub cz1: f64, pub hf: i32, pub mask: Vec<i32>, pub grp: Vec<i32>, pub fill: Vec<f32> }
 #[repr(C)] pub struct Pack { pub ext: [f32; 3], pub vtop: f32 }
 
 extern "C" {
@@ -78,7 +78,7 @@ impl Gpu {
         let inv = 1.0 / (0.98 * g.dx); let k: Vec<Vec<f32>> = g.k.iter().map(|k| k.iter().map(|&x| x as f32).collect()).collect();
         let lut: Vec<Vec<i32>> = g.k.iter().map(|k| (0..(k[k.len() - 1] * inv) as usize + 3).map(|i| (k.partition_point(|&v| v <= i as f64 / inv) as i32 - 1).clamp(0, k.len() as i32 - 2)).collect()).collect();
         let a = GridIn { nx: k[0].len() as i32 - 1, ny: k[1].len() as i32 - 1, nz: k[2].len() as i32 - 1, nf: g.nf as i32, dx: g.dx as f32, inv: inv as f32, sx: g.sx, sy: g.sy, mu: g.mu as f32, clamp: g.clamp, cz1: g.cz1 as f32, hf: g.hf,
-            k: [k[0].as_ptr(), k[1].as_ptr(), k[2].as_ptr()], lut: [lut[0].as_ptr(), lut[1].as_ptr(), lut[2].as_ptr()], nlut: [lut[0].len() as i32, lut[1].len() as i32, lut[2].len() as i32], mask: g.mask.as_ptr(), grp: g.grp.as_ptr(), frho: g.frho.as_ptr(), fill: g.fill.as_ptr() };
+            k: [k[0].as_ptr(), k[1].as_ptr(), k[2].as_ptr()], lut: [lut[0].as_ptr(), lut[1].as_ptr(), lut[2].as_ptr()], nlut: [lut[0].len() as i32, lut[1].len() as i32, lut[2].len() as i32], mask: g.mask.as_ptr(), grp: g.grp.as_ptr(), fill: g.fill.as_ptr() };
         unsafe { ok(bl_grid(self.0, &a)) }
     }
     pub fn bonds(&self, i: &[i32], s: &[f32], p: &[i32]) -> Result<()> { unsafe { ok(bl_bonds(self.0, i.len() as _, i.as_ptr(), s.as_ptr(), p.as_ptr())) } }

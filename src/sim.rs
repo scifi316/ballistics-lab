@@ -3,6 +3,8 @@ use crate::{gpu::{self, col, Gpu, Grid, Mat}, model::*, sheet};
 use anyhow::{bail, Result};
 use rayon::prelude::*;
 
+/// most velocity fields the solver can keep apart
+const FIELDS: usize = 16;
 pub const CFL: f64 = 0.8; // share of the stability limit; results were the same from .4 to .85
 
 /// one shot, worked out
@@ -70,9 +72,9 @@ impl Setup {
         let room = cfg.behind.max((shots.iter().map(|s| s.v).fold(0.0, f64::max) * cfg.least * 0.8).min(150.0)).max(if far > 0.0 { far + 15.0 } else { 0.0 }); let end = front + thick + room + 5.0 * dx; let nz = (end / dx / 4.0).ceil() as usize * 4; let mut kz: Vec<f64> = (0..=nz).map(|i| i as f64 * dx).collect();
         if let Some(h) = &cfg.head { // cells get up to twice as deep below the skin: flesh is soft and there is a lot of it
             let fine = front + thick + cfg.standoff + h.skin; kz.truncate((fine / dx).ceil() as usize + 1); let mut w = dx; while *kz.last().unwrap() < end || (kz.len() - 1) % 4 != 0 { w = (w * 1.08).min(2.0 * dx); kz.push(kz.last().unwrap() + w) } } let nz = kz.len() - 1; let deep = cfg.behind.max(far);
-        // layer groups repeat every three layers; tiles of one layer get separate fields by colour
-        let ng = layers.len().min(3); let mut c = vec![1; ng]; for (i, l) in layers.iter().enumerate() { c[i % 3] = c[i % 3].max(sheet::colours(l.tiled())) }
-        let mut base = vec![]; let mut grp = vec![0]; for (g, &n) in c.iter().enumerate() { base.push(grp.len()); grp.extend(vec![g as i32 + 1; n]) } if cfg.head.is_some() { grp.push(4) }
+        // each layer has a group of its own, so that pieces of any two layers can touch; tiles of one layer get separate fields by colour
+        let tally = |ng: usize| { let mut c = vec![1; ng]; for (i, l) in layers.iter().enumerate() { c[i % ng] = c[i % ng].max(sheet::colours(l.tiled())) } c }; let mut c = tally(layers.len()); if layers.len() > 3 && c.iter().sum::<usize>() > FIELDS - 2 { c = tally(3) }
+        let mut base = vec![]; let mut grp = vec![0]; for (g, &n) in c.iter().enumerate() { base.push(grp.len()); grp.extend(vec![g as i32 + 1; n]) } if cfg.head.is_some() { grp.push(base.len() as i32 + 1) }
         let ss = mats.iter().map(Material::sound_speed).fold(0.0, f64::max) + 1.5 * shots.iter().map(|s| s.v).fold(0.0, f64::max); // shocks run faster than sound
         let last = |f: fn(&(Vec<f64>, Vec<f64>)) -> &Vec<f64>| knots.iter().map(|k| *f(k).last().unwrap()).fold(0.0, f64::max); let ext = [last(|k| &k.0), last(|k| &k.1), kz[nz]]; let dt = cfg.cfl.unwrap_or(CFL) * dx / ss;
         let head = cover.map(|c| (front + thick + cfg.standoff, c)); Ok(Setup { deep, head, cfg, order, mats, shots, layers, sheet, half, symx, symy, ox, oy, front, back: front + thick, thick, kz, knots, stage_of, ext, h, base, grp, dt })
@@ -141,11 +143,11 @@ impl Sim {
             z += l.gap; let nz = s.planes(l); let hz = l.t / nz as f64; let zs = (0..nz).map(|k| (z + (k as f64 + 0.5) * hz, hz)).collect(); let m = role(&l.mat, 'a'); let start = c[0].len(); let (mut la, mut tid, mut fld, mut cols) = (vec![-1; a * b], vec![0; a * b], vec![0u8; a * b], vec![]); let rho = s.mats[m].get("rho");
             for ci in 0..a { for cj in 0..b {
                 let q = lat.at(ci, cj); let (d, co, id) = sheet::tile_at(l.tiled(), lat.gx[ci], lat.gy[cj]); if !inside[q] || d > 1e-9 { continue }
-                la[q] = c[0].len() as i32; tid[q] = id; fld[q] = (s.base[i % 3] + co) as u8; cols.push((ci as u32, cj as u32)); let v = lat.wx[ci] * lat.wy[cj] * fix * hz; armour_mass += v * rho * nz as f64;
+                la[q] = c[0].len() as i32; tid[q] = id; fld[q] = (s.base[i % s.base.len()] + co) as u8; cols.push((ci as u32, cj as u32)); let v = lat.wx[ci] * lat.wy[cj] * fix * hz; armour_mass += v * rho * nz as f64;
                 for k in 0..nz { c[0].push((lat.gx[ci] + s.ox) as f32); c[1].push((lat.gy[cj] + s.oy) as f32); c[2].push((z + (k as f64 + 0.5) * hz) as f32); c[col::VOL].push(v as f32); c[col::INFO].push(info(m, fld[q] as usize, 0)); c[col::WMAX].push(1e9) }
             } }
             if cols.is_empty() { bail!("A tile pattern leaves no material") }
-            if i > 0 && l.bond > 0.0 && l.gap == 0.0 { let (p, q) = (1 + (i - 1) % 3, 1 + i % 3); let pair = match (p.min(q), p.max(q)) { (1, 2) => 0, (2, 3) => 1, _ => 2 }; for &(x, y) in &cols { for k in 0..2 { bond.0.push(la[lat.at(x as usize, y as usize)] + k); bond.1.push(l.bond as f32 * 1e-3); bond.2.push(pair) } } }
+            if i > 0 && l.bond > 0.0 && l.gap == 0.0 { let pair = (i as i32 - 1) % 3; for &(x, y) in &cols { for k in 0..2 { bond.0.push(la[lat.at(x as usize, y as usize)] + k); bond.1.push(l.bond as f32 * 1e-3); bond.2.push(pair) } } }
             slabs.push(Slab { n: c[0].len() - start, nz, zs, z0: z, z1: z + l.t, mat: l.mat.clone(), m, lat: la, cols, tid, fld }); z += l.t;
         }
         let na = slabs.len(); let hf = s.grp.len() - 1; // skin and flesh share a velocity field, so they stay together
@@ -166,12 +168,10 @@ impl Sim {
     fn send_grid(&self) -> Result<()> {
         let s = &self.s; let (kx, ky) = &s.knots[self.stage]; let rim = (s.half.0.min(s.half.1) * 0.1).min(5.0); let mid = |k: &Vec<f64>, o: f64| k.windows(2).map(|w| (w[0] + w[1]) / 2.0 - o).collect::<Vec<_>>(); let (px, py) = (mid(kx, s.ox), mid(ky, s.oy));
         let mask = px.iter().flat_map(|&x| py.iter().map(move |&y| (s.sheet.sdf(x, y) > -rim) as i32)).collect();
-        let mut fr = vec![(0.0, 0.0); s.grp.len()]; for q in &s.shots { fr[0].0 += q.mass.iter().sum::<f64>(); let v = q.b.volumes(q.l); fr[0].1 += (v[1] + v[2] + v[3]) / s.sym() }
         // Flesh flows around a bullet. Touching late keeps it from being pushed aside a cell too early, which would add drag.
         let mut fill = vec![0.75f32; s.grp.len()]; for l in &self.slabs { if let Some(v) = s.mats[l.m].opt("fill") { for &(x, y) in &l.cols { let f = l.fld[self.lat.at(x as usize, y as usize)] as usize; fill[f] = fill[f].max(v as f32) } } }
-        for l in &self.slabs { let rho = s.mats[l.m].get("rho"); for &(x, y) in &l.cols { let f = l.fld[self.lat.at(x as usize, y as usize)] as usize; let v = self.lat.wx[x as usize] * self.lat.wy[y as usize] * (l.z1 - l.z0); fr[f].0 += v * rho; fr[f].1 += v } }
         self.gpu.grid(&Grid { k: [kx.clone(), ky.clone(), s.kz.clone()], nf: s.grp.len(), dx: s.cfg.dx, sx: if s.symx { 5 } else { -1 }, sy: if s.symy { 5 } else { -1 }, mu: s.cfg.friction, clamp: match s.cfg.edge.as_str() { "free" => 0, "clamped" => 1, _ => 2 },
-            cz1: s.back + 2.0 * s.cfg.dx, hf: if s.head.is_some() { s.grp.len() as i32 - 1 } else { 0 }, mask, grp: s.grp.clone(), frho: fr.iter().map(|f| if f.0 > 0.0 { (f.0 / f.1) as f32 } else { 1.0 }).collect(), fill })
+            cz1: s.back + 2.0 * s.cfg.dx, hf: if s.head.is_some() { s.grp.len() as i32 - 1 } else { 0 }, mask, grp: s.grp.clone(), fill })
     }
     pub fn fire(&mut self, k: usize) -> Result<()> { let q = &self.s.shots[k]; self.gpu.fire(q.start, q.start + q.n)?; self.left = 0; self.calls = 0; Ok(()) }
     /// damp the panel to rest, as it would be when a follow-up shot arrives
@@ -210,6 +210,7 @@ impl Sim {
     pub fn restore(&mut self, stage: usize, t: f64, steps: u64, mut c: Vec<Vec<f32>>, bond: (Vec<i32>, Vec<f32>, Vec<i32>)) -> Result<()> {
         for q in 1..=stage { let g = self.geometry(q); self.n = g.from.len(); self.lat = g.new; self.slabs = g.slabs; self.stage = q }
         if Self::columns().any(|k| c[k].len() != self.n) { bail!("The saved state does not fit these settings") } c[col::PID] = (0..self.n).map(|i| f32::from_bits(i as u32)).collect();
+        for l in &self.slabs[..self.na] { for &(x, y) in &l.cols { let q = self.lat.at(x as usize, y as usize); for i in l.lat[q] as usize..l.lat[q] as usize + l.nz { let v = &mut c[col::INFO][i]; *v = f32::from_bits(v.to_bits() & !0xff00 | (l.fld[q] as u32) << 8) } } } // versions up to 1.2.1 numbered the fields differently
         self.bond = bond; self.t = t; self.steps = steps; self.left = 0; self.calls = 0; self.send_grid()?; self.upload(&c)
     }
     /// Move on to a stage: put fine cells around its shots and split the coarse particles there. The panel must be at rest.
