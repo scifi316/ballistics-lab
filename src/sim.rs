@@ -102,7 +102,7 @@ impl Setup {
     fn pace(&self, of: &[Vec<usize>], n: &[f64]) -> (f64, Vec<i32>) {
         let v = self.shots.iter().map(|q| q.v).fold(0.0, f64::max); let c = self.cfg.cfl.unwrap_or(CFL); let wave: Vec<f64> = of.iter().map(|m| c * self.cfg.dx / (m.iter().map(|&m| self.mats[m].sound_speed()).fold(0.0, f64::max) + 1.5 * v)).collect();
         // soft layers could take longer steps still, but there the shape would change too much in one step
-        let lim: Vec<f64> = wave.iter().enumerate().map(|(f, l)| l.min(if self.head.is_some() && f == wave.len() - 1 { 0.38 } else { 0.19 } * c * self.cfg.dx / v)).collect();
+        let lim: Vec<f64> = wave.iter().enumerate().map(|(f, l)| l.min(if self.head.is_some() && f == wave.len() - 1 { 0.38 } else { 0.19 } * c * self.cfg.dx / v)).zip(of).map(|(l, m)| if m.iter().any(|&m| self.mats[m].opt("fill").is_some()) { l.min(c * self.cfg.dx / 3.77) } else { l }).collect(); // flesh: no longer than in the tests it is tuned to
         let least = wave.iter().zip(n).filter(|x| *x.1 > 0.0).map(|x| *x.0).fold(f64::MAX, f64::min);
         let rate = |dt: f64| lim.iter().zip(n).map(|(l, n)| if *n > 0.0 { 1 << (l / dt * (1.0 + 1e-9)).log2().floor().clamp(0.0, 3.0) as i32 } else { 1 }).collect::<Vec<i32>>(); let busy: f64 = n.iter().sum::<f64>() * 0.08;
         let work = |dt: f64| (busy + rate(dt).iter().zip(n).map(|(r, n)| n / *r as f64).sum::<f64>()) / dt; let dt = lim.iter().chain(&wave).flat_map(|l| (0..4).map(move |k| l / (1 << k) as f64)).filter(|&d| d <= least * (1.0 + 1e-9) && d > least * 0.5).min_by(|a, b| work(*a).total_cmp(&work(*b))).unwrap_or(least);

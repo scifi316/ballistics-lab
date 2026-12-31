@@ -539,9 +539,10 @@ API bl_rebin(Solver* s, int order, float reach, float* vmax, int* active) {
     const size_t m = (size_t)(s->na + 1) * 64; if (s->gv.need(m * 16, 1.25) || s->gm.need(m * 4, 1.25) || s->dv.need(m * 8, 1.25) || s->pc.need(m * 8, 1.25)) return 1;
     TRY(cudaMemset(s->gv.p, 0, m * 16)); TRY(cudaMemset(s->gm.p, 0, m * 4)); TRY(cudaMemset(s->dv.p, 0, m * 8)); TRY(cudaMemset(s->pc.p, 0, m * 8));
     if (s->nbond && s->nc) { const size_t q = (size_t)s->nc * 64 * 3 * 4; if (s->gb.need(q, 1.5) || s->gl.need(q, 1.5)) return 1; }
+    const int upto = g.hf && s->asleep && s->laid ? s->ps[g.hf] : s->live;       // without a sleeping head
     s->soft = false; for (int f = 0; f < g.nf; f++) if (g.fill[f] > 1) s->soft = true;
-    if (s->soft && s->nc) { const size_t q = (size_t)s->nc * 64; if (s->gs.need(q * 4, 1.5)) return 1; TRY(cudaMemset(s->gs.p, 0, q * 4)); RUN(k_tough, s->live, s->p, g, (int*)s->cslot.p, (float*)s->gs.p); }
-    RUN(k_repress, s->live, s->p, g, (float2*)s->pc.p); return 0;
+    if (s->soft && s->nc) { const size_t q = (size_t)s->nc * 64; if (s->gs.need(q * 4, 1.5)) return 1; TRY(cudaMemset(s->gs.p, 0, q * 4)); RUN(k_tough, upto, s->p, g, (int*)s->cslot.p, (float*)s->gs.p); }
+    RUN(k_repress, upto, s->p, g, (float2*)s->pc.p); return 0;
 }
 
 
