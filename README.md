@@ -262,6 +262,7 @@ Also checked (`check physics`): momentum is conserved to 0.001 %, the pressure w
 - **UHMWPE hit by the .44 Magnum.** All bulge tests are 9 mm or smaller.
 - **Thin titanium.** Version 1.0 made Grade 5 titanium up to 39 % too weak. Since 1.1 it is checked at 6.35 and 14.2 mm, but not on thinner sheet, and finer grids still make it somewhat weaker. Runs calculated with 1.0 keep their old result; run them again.
 - **Stacks of four or more layers from versions up to 1.2.1.** Bullet and layers could sink into each other there, because layers that share a group were given their average density. In four .50 BMG runs the outcome stayed the same and the bulge changed by up to 14 %. Such runs keep their old result; run them again.
+- **Energy is checked.** Moving energy plus the energy used up may never exceed what the bullets brought in. A run that breaks this rule starts again with shorter steps, and if that does not help it stops with a message.
 - **Carbide cores and armor-piercing bullets.** Weights, speeds and core weights are published, other dimensions are estimated. None of these bullets except the .30-06 M2 AP is compared with a test here.
 - Materials marked "unconfirmed" use constants quoted from memory; "estimate" means an engineering guess. That covers aramid, glass and carbon fiber, foam, plastics, rubber, wood, bone and many of the alloys. In particular the untuned laminates look weak.
 - Layers thinner than two or three grid cells bend only approximately. Glue strength is approximate.
