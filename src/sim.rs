@@ -198,10 +198,11 @@ impl Sim {
         let mut fill = vec![0.75f32; s.grp.len()]; for l in &self.slabs { if let Some(v) = s.mats[l.m].opt("fill") { for &(x, y) in &l.cols { let f = l.fld[self.lat.at(x as usize, y as usize)] as usize; fill[f] = fill[f].max(v as f32) } } }
         // fields of one material, or of materials that weigh the same: their volume follows from mass and pressure. Foam crushes, so it is measured like a mix.
         let mut of = vec![vec![]; s.grp.len()]; for l in &self.slabs { for &(x, y) in &l.cols { let f = l.fld[self.lat.at(x as usize, y as usize)] as usize; if !of[f].contains(&l.m) { of[f].push(l.m) } } }
+        let unit = self.stuff().iter().map(|m| m.iter().map(|&m| s.mats[m].get("rho")).fold(0.0, f64::max).max(0.01) as f32).collect();
         let (mut rho, mut bulk) = (vec![0f32; of.len()], vec![0f32; of.len()]); for (f, m) in of.iter().enumerate() { if m.is_empty() || m.iter().any(|&m| s.mats[m].kind() == "foam") { continue } let r: Vec<f64> = m.iter().map(|&m| s.mats[m].get("rho")).collect(); let (lo, hi) = r.iter().fold((f64::MAX, 0f64), |a, &r| (a.0.min(r), a.1.max(r))); if hi > 1.06 * lo { continue }
             rho[f] = ((lo + hi) / 2.0) as f32; bulk[f] = m.iter().map(|&m| { let m = &s.mats[m]; if m.kind() == "ceramic" { m.get("K1") } else { m.get("rho") * m.get("c0").powi(2) } }).fold(f64::MAX, f64::min) as f32 }
         self.gpu.grid(&Grid { k: [kx.clone(), ky.clone(), s.kz.clone()], nf: s.grp.len(), dx: s.cfg.dx, sx: if s.symx { 5 } else { -1 }, sy: if s.symy { 5 } else { -1 }, mu: s.cfg.friction, clamp: match s.cfg.edge.as_str() { "free" => 0, "clamped" => 1, _ => 2 },
-            cz1: s.back + 2.0 * s.cfg.dx, hf: if s.head.is_some() { s.grp.len() as i32 - 1 } else { 0 }, mask, grp: s.grp.clone(), fill, rho, bulk })
+            cz1: s.back + 2.0 * s.cfg.dx, hf: if s.head.is_some() { s.grp.len() as i32 - 1 } else { 0 }, mask, grp: s.grp.clone(), fill, rho, bulk, unit })
     }
     pub fn fire(&mut self, k: usize) -> Result<()> { let q = &self.s.shots[k]; self.gpu.fire(q.start, q.start + q.n)?; self.left = 0; self.calls = 0; self.top = 0.0; Ok(()) }
     /// damp the panel to rest, as it would be when a follow-up shot arrives

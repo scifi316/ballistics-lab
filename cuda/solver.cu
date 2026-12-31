@@ -26,6 +26,7 @@ struct Grid {
          // hf: velocity field of the head behind the armour, 0 = none
     float *kx, *ky, *kz, *px, *py, *pz, *wx, *wy, *wz;
     int *lx, *ly, *lz, *mask, *slot;
+    float unit[16];    // full scale of the numbers added up on the grid: the heaviest material of each field
     int grp[16]; float rho[16], bulk[16], fill[16];     // density and stiffness of a field of one material, else 0     // fill: share of a cell two fields must fill before they touch
 };
 struct Part { float* c[NCOL]; };
@@ -126,6 +127,18 @@ __global__ void k_affine(int n, Part p, Grid g) {
     F(C0) = -a * F(S0); F(C1) = -a * F(S3); F(C2) = -a * F(S4); F(C3) = -b * F(S3); F(C4) = -b * F(S1); F(C5) = -b * F(S5); F(C6) = -c * F(S4); F(C7) = -c * F(S5); F(C8) = -c * F(S2);
 }
 
+// ------------------------------------------------------------------ sums on the grid
+// Many threads add to the same grid values. Two whole numbers travel in one 64-bit addition, which takes half the memory operations of adding floats one by one.
+// Whole numbers also add up to the same sum in any order, so a repeated run gives the same result.
+// They count in shares of a cell full of the field's heaviest material (for momentum: moving at 1 km/s), in steps of 2^-25.
+#define FINE 33554432.f
+typedef unsigned long long Pair;
+DEV Pair pair(float a, float b) { return (Pair)(((long long)(int)rintf(a) << 32) + (int)rintf(b)); }
+DEV int2 parts(Pair p) { const int lo = (int)(unsigned)p; return make_int2((int)(((long long)p - lo) >> 32), lo); }
+DEV Pair join(int a, int b) { return (Pair)(((long long)a << 32) + b); }
+DEV int4 whole(const float4& q) { const Pair* p = (const Pair*)&q; const int2 a = parts(p[0]), b = parts(p[1]); return make_int4(a.x, a.y, b.x, b.y); }
+DEV void put(float4& q, int4 v) { Pair* p = (Pair*)&q; p[0] = join(v.x, v.y); p[1] = join(v.z, v.w); }
+
 // ------------------------------------------------------------------ the step
 __global__ void k_clear(int n, int off, float4* gv, float2* dv, float* gm) { IDF; gm[64 + i] = 0; gv[64 + i] = make_float4(0, 0, 0, 0); dv[64 + i] = make_float2(0, 0); }
 
@@ -144,25 +157,26 @@ __global__ void k_p2g(int n, int off, Part p, Grid g, float4* gv, const float2* 
         const float2 a = pc[node(g, f, x.e, y.e, z.e)]; const float pb = dt * vol * F(J) * a.x / fmaxf(a.y, 1e-20f);
         c0.x += x.m * pb; c1.y += y.m * pb; c2.z += z.m * pb; key = ((f * g.nx + x.c) * g.ny + y.c) * g.nz + z.c;
     } else c0 = c1 = c2 = make_float3(0, 0, 0);
-    const Near nb(g, f, x.c, y.c, z.c);
+    const Near nb(g, f, x.c, y.c, z.c); const float unit = FINE / g.unit[f];
     const unsigned all = 0xffffffffu; const int lane = threadIdx.x & 31, prev = __shfl_up_sync(all, key, 1);
     const bool head = lane == 0 || prev != key; const unsigned heads = __ballot_sync(all, head), rest = lane == 31 ? 0u : heads >> (lane + 1);
     const int run = rest ? __ffs(rest) - 1 : 31 - lane; int steps = 0;
     while (steps < 5 && __any_sync(all, run >= (1 << steps))) steps++;
     const bool write = head && key >= 0;
+    float ux[3], uy[3], uz[3]; for (int a = 0; a < 3; a++) { ux[a] = unit * x.w[a] / g.wx[x.c - 1 + a]; uy[a] = y.w[a] / g.wy[y.c - 1 + a]; uz[a] = z.w[a] / g.wz[z.c - 1 + a]; }
     for (int a = 0; a < 3; a++) {
         const float3 va = mv + x.d[a] * c0;
         for (int b = 0; b < 3; b++) {
-            const float3 vb = va + y.d[b] * c1; const float wab = x.w[a] * y.w[b];
+            const float3 vb = va + y.d[b] * c1; const float wab = ux[a] * uy[b];
             for (int c = 0; c < 3; c++) {
-                const float w = wab * z.w[c]; float q0 = w * (vb.x + z.d[c] * c2.x), q1 = w * (vb.y + z.d[c] * c2.y), q2 = w * (vb.z + z.d[c] * c2.z), q3 = w * m, q4 = w * room;
+                const float w = wab * uz[c]; float q0 = w * (vb.x + z.d[c] * c2.x), q1 = w * (vb.y + z.d[c] * c2.y), q2 = w * (vb.z + z.d[c] * c2.z), q3 = w * m, q4 = w * room * g.unit[f];
                 for (int s = 0; s < steps; s++) {
                     const int o = 1 << s; const bool take = run >= o;
                     const float t0 = __shfl_down_sync(all, q0, o), t1 = __shfl_down_sync(all, q1, o), t2 = __shfl_down_sync(all, q2, o), t3 = __shfl_down_sync(all, q3, o);
                     if (take) { q0 += t0; q1 += t1; q2 += t2; q3 += t3; }
                     if (mixed) { const float t4 = __shfl_down_sync(all, q4, o); if (take) q4 += t4; }
                 }
-                if (write) { const int at = nb.at(x.c - 1 + a, y.c - 1 + b, z.c - 1 + c); float* o = (float*)&gv[at]; if (mixed) atomicAdd(gm + at, q4); atomicAdd(o, q0); atomicAdd(o + 1, q1); atomicAdd(o + 2, q2); atomicAdd(o + 3, q3); }
+                if (write) { const int at = nb.at(x.c - 1 + a, y.c - 1 + b, z.c - 1 + c); Pair* o = (Pair*)&gv[at]; atomicAdd(o, pair(q0, q1)); atomicAdd(o + 1, pair(q2, q3)); if (mixed) atomicAdd((int*)gm + at, (int)rintf(q4)); }
             }
         }
     }
@@ -174,13 +188,18 @@ __global__ void k_fold(int n, int off, Grid g, int ax, int unfold, float4* gv, f
     const int a = ax ? node(g, f, u, s - 1, k) : node(g, f, s - 1, u, k), b = ax ? node(g, f, u, s + 1, k) : node(g, f, s + 1, u, k), c = ax ? node(g, f, u, s, k) : node(g, f, s, u, k);
     const float mx = ax ? 1.f : -1.f, my = ax ? -1.f : 1.f;
     if (!unfold) {
-        if (b >= 64 && a >= 64) { const float4 q = gv[a]; float4 r = gv[b]; r.x += mx * q.x; r.y += my * q.y; r.z += q.z; r.w += q.w; gv[b] = r; gm[b] += gm[a]; }
-        if (c >= 64) { const float4 q = gv[c]; gv[c] = make_float4(ax ? 2 * q.x : 0, ax ? 0 : 2 * q.y, 2 * q.z, 2 * q.w); gm[c] *= 2; }
+        int* vol = (int*)gm; const int kx = ax ? 1 : -1, ky = -kx;
+        if (b >= 64 && a >= 64) { const int4 q = whole(gv[a]), r = whole(gv[b]); put(gv[b], make_int4(r.x + kx * q.x, r.y + ky * q.y, r.z + q.z, r.w + q.w)); vol[b] += vol[a]; }
+        if (c >= 64) { const int4 q = whole(gv[c]); put(gv[c], make_int4(ax ? 2 * q.x : 0, ax ? 0 : 2 * q.y, 2 * q.z, 2 * q.w)); vol[c] *= 2; }
+        if (a >= 64) { const int4 q = b >= 64 ? whole(gv[b]) : make_int4(0, 0, 0, 0); put(gv[a], make_int4(kx * q.x, ky * q.y, q.z, q.w)); }
+        return;
     }
     if (a >= 64) { const float4 q = b >= 64 ? gv[b] : make_float4(0, 0, 0, 0); gv[a] = make_float4(mx * q.x, my * q.y, q.z, q.w); }
 }
 __global__ void k_normalize(int n, int off, Grid g, const int* list, float4* gv, float* gm, float2* pc) {
-    IDF; const int m = 64 + i, f = list[1 + (i >> 6)] / g.nb3; const float4 q = gv[m];
+    IDF; const int m = 64 + i, f = list[1 + (i >> 6)] / g.nb3; const int blk = list[1 + (i >> 6)] % g.nb3, l = i & 63; const int4 n4 = whole(gv[m]);
+    const float size = g.wx[((blk / (g.by * g.bz)) << 2) + (l >> 4)] * g.wy[((blk / g.bz % g.by) << 2) + ((l >> 2) & 3)] * g.wz[((blk % g.bz) << 2) + (l & 3)], k = size * g.unit[f] / FINE;      // back to mass and momentum
+    const float4 q = make_float4(k * n4.x, k * n4.y, k * n4.z, k * max(n4.w, 0)); if (g.rho[f] == 0) gm[m] = ((int*)gm)[m] * (size / FINE);
     if (g.rho[f] > 0 && q.w > 1e-12f) { const float2 a = pc[m]; gm[m] = q.w / (g.rho[f] * (1 + (a.y > 0 ? fmaxf(a.x / a.y, 0) / g.bulk[f] : 0))); }     // volume under pressure
     pc[m] = make_float2(0, 0);
     if (q.w > 1e-12f) { const float s = (g.damp > 0 ? expf(-g.damp * g.dt[f]) : 1) / q.w; gv[m] = make_float4(q.x * s, q.y * s, q.z * s, q.w); } else gv[m] = make_float4(0, 0, 0, 0);
@@ -479,10 +498,10 @@ API bl_particles(Solver* s, int n, const float* const* cols, float dt) {
     for (int k = 0; k < NCOL; k++) { s->p.c[k] = (float*)((char*)s->cols.p + st * k); if (cols[k]) TRY(cudaMemcpy(s->p.c[k], cols[k], (size_t)n * 4, cudaMemcpyHostToDevice)); else TRY(cudaMemset(s->p.c[k], 0, (size_t)n * 4)); }
     s->scratch = (float*)s->spare.p; RUN(k_where, n, (int*)s->p.c[PID], (int*)s->where.p); return 0;
 }
-struct GridIn { int nx, ny, nz, nf; float dx, inv; int sx, sy; float mu; int clamp; float cz1; int hf; const float* k[3]; const int* lut[3]; int nlut[3]; const int* mask; const int* grp; const float *fill, *rho, *bulk; };
+struct GridIn { int nx, ny, nz, nf; float dx, inv; int sx, sy; float mu; int clamp; float cz1; int hf; const float* k[3]; const int* lut[3]; int nlut[3]; const int* mask; const int* grp; const float *fill, *rho, *bulk, *unit; };
 API bl_grid(Solver* s, const GridIn* a) {
     Grid& g = s->g; g.nx = a->nx; g.ny = a->ny; g.nz = a->nz; g.nf = a->nf; g.bx = g.nx / 4; g.by = g.ny / 4; g.bz = g.nz / 4; g.nb3 = g.bx * g.by * g.bz; g.dx = a->dx; g.inv = a->inv; g.sx = a->sx; g.sy = a->sy; g.mu = a->mu; g.clamp = a->clamp; g.cz1 = a->cz1; g.hf = a->hf; g.ng = 0; g.damp = 0;
-    for (int f = 0; f < g.nf; f++) { g.grp[f] = a->grp[f]; if (f != g.hf && g.grp[f] > g.ng) g.ng = g.grp[f]; g.fill[f] = a->fill[f]; g.rho[f] = a->rho[f]; g.bulk[f] = a->bulk[f]; }
+    for (int f = 0; f < g.nf; f++) { g.grp[f] = a->grp[f]; if (f != g.hf && g.grp[f] > g.ng) g.ng = g.grp[f]; g.fill[f] = a->fill[f]; g.rho[f] = a->rho[f]; g.unit[f] = a->unit[f]; g.bulk[f] = a->bulk[f]; }
     const int nn[3] = {g.nx, g.ny, g.nz}; std::vector<float> h; std::vector<int> t; size_t of[9]; size_t ot[4];
     for (int d = 0; d < 3; d++) {
         const float* K = a->k[d]; const int n = nn[d]; of[d * 3] = h.size(); h.insert(h.end(), K, K + n + 1); of[d * 3 + 1] = h.size(); for (int i = 0; i < n; i++) h.push_back((K[i + 1] + K[i]) / 2);
