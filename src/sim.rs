@@ -104,7 +104,8 @@ impl Setup {
         // soft layers could take longer steps still, but there the shape would change too much in one step
         let lim: Vec<f64> = wave.iter().enumerate().map(|(f, l)| l.min(if self.head.is_some() && f == wave.len() - 1 { 0.38 } else { 0.19 } * c * self.cfg.dx / v)).zip(of).map(|(l, m)| if m.iter().any(|&m| self.mats[m].opt("fill").is_some()) { l.min(c * self.cfg.dx / 3.77) } else { l }).collect(); // flesh: no longer than in the tests it is tuned to
         let least = wave.iter().zip(n).filter(|x| *x.1 > 0.0).map(|x| *x.0).fold(f64::MAX, f64::min);
-        let rate = |dt: f64| lim.iter().zip(n).map(|(l, n)| if *n > 0.0 { 1 << (l / dt * (1.0 + 1e-9)).log2().floor().clamp(0.0, 3.0) as i32 } else { 1 }).collect::<Vec<i32>>(); let busy: f64 = n.iter().sum::<f64>() * 0.08;
+        // Only the head may take longer steps. Armor layers that press on each other for long gained energy at their border when one took longer steps than the other.
+        let hf = if self.head.is_some() { wave.len() - 1 } else { usize::MAX }; let rate = |dt: f64| lim.iter().zip(n).enumerate().map(|(f, (l, n))| if f == hf && *n > 0.0 { 1 << (l / dt * (1.0 + 1e-9)).log2().floor().clamp(0.0, 3.0) as i32 } else { 1 }).collect::<Vec<i32>>(); let busy: f64 = n.iter().sum::<f64>() * 0.08;
         let work = |dt: f64| (busy + rate(dt).iter().zip(n).map(|(r, n)| n / *r as f64).sum::<f64>()) / dt; let dt = lim.iter().chain(&wave).flat_map(|l| (0..4).map(move |k| l / (1 << k) as f64)).filter(|&d| d <= least * (1.0 + 1e-9) && d > least * 0.5).min_by(|a, b| work(*a).total_cmp(&work(*b))).unwrap_or(least);
         (dt, rate(dt))
     }
@@ -218,7 +219,7 @@ impl Sim {
         for q in 0..k {
             if self.left <= 0 {
                 let t = std::time::Instant::now(); let k = self.every(); let order = self.calls == 0 || self.calls >= tidy(); if order { self.calls = 0 } let (v, b) = self.gpu.rebin(order, 2.0 * k * self.dt)?; self.left = k as i32; self.blocks = b; self.top = v as f64; if let Some(p) = &mut self.time { self.gpu.sync()?; p[10] += t.elapsed().as_secs_f64() }
-                if !v.is_finite() { bail!(Unstable) }
+                if !v.is_finite() { eprintln!("speed not finite at {}", self.t); bail!(Unstable) }
             }
             self.left -= 1; self.calls += 1; let full = self.left == 0 || q == k - 1;
             for i in 0..gpu::STAGES.len() { let t = std::time::Instant::now(); self.gpu.stage(i, full, q % unit)?; if let Some(p) = &mut self.time { self.gpu.sync()?; p[i] += t.elapsed().as_secs_f64() } }
