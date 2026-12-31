@@ -162,10 +162,13 @@ DEV void scatter(bool on, int f, const Ax& x, const Ax& y, const Ax& z, float m,
     while (steps < 5 && __any_sync(all, run >= (1 << steps))) steps++;
     const bool write = head && key >= 0;
     float ux[3], uy[3], uz[3]; for (int a = 0; a < 3; a++) { ux[a] = unit * x.w[a] / g.wx[x.c - 1 + a]; uy[a] = y.w[a] / g.wy[y.c - 1 + a]; uz[a] = z.w[a] / g.wz[z.c - 1 + a]; }
+#pragma unroll
     for (int a = 0; a < 3; a++) {
         const float3 va = mv + x.d[a] * c0; const Slab4 sa = row(nb, x.c - 1 + a);
+#pragma unroll
         for (int b = 0; b < 3; b++) {
             const float3 vb = va + y.d[b] * c1; const float wab = ux[a] * uy[b]; const Slab2 sb = col(nb, sa, y.c - 1 + b);
+#pragma unroll
             for (int c = 0; c < 3; c++) {
                 const float w = wab * uz[c]; float q0 = w * (vb.x + z.d[c] * c2.x), q1 = w * (vb.y + z.d[c] * c2.y), q2 = w * (vb.z + z.d[c] * c2.z), q3 = w * m, q4 = w * room * g.unit[f];
                 for (int s = 0; s < steps; s++) {
