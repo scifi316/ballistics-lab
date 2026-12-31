@@ -122,7 +122,7 @@ impl Setup {
         let k = &self.knots[0]; Plan { cells: k.0.len() * k.1.len() * self.kz.len() * self.grp.len(), bytes: *parts.iter().max().unwrap() as f64 * 225.0 + 6e8, particles: parts, seconds: secs, minlayer: self.layers.iter().map(|l| l.t).fold(f64::MAX, f64::min) / self.cfg.dx }
     }
 }
-const NS: f64 = 0.8e-9;
+const NS: f64 = 0.45e-9;
 #[derive(Clone, Debug, Default)] pub struct Plan { pub particles: Vec<usize>, pub cells: usize, pub bytes: f64, pub seconds: f64, pub minlayer: f64 }
 
 pub struct Sim { pub s: Setup, pub gpu: Gpu, pub n: usize, /// bullet particles come first
