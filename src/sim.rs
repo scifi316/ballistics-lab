@@ -114,7 +114,8 @@ const NS: f64 = 1.3e-9;
 pub struct Sim { pub s: Setup, pub gpu: Gpu, pub n: usize, /// bullet particles come first
     pub nb: usize, pub lat: Lattice, /// armour layers from front to back, then skin and flesh of the head
     pub slabs: Vec<Slab>, /// number of armour layers
-    pub na: usize, pub stage: usize, pub t: f64, pub dt: f64, pub steps: u64, pub blocks: usize, left: i32, calls: u32, bond: (Vec<i32>, Vec<f32>, Vec<i32>), pub armour_mass: f64, pub top: f64, pub time: Option<[f64; 12]> }
+    pub na: usize, pub stage: usize, pub t: f64, pub dt: f64, pub steps: u64, pub blocks: usize, left: i32, calls: u32, bond: (Vec<i32>, Vec<f32>, Vec<i32>), pub armour_mass: f64, pub top: f64, /// short steps per step of each field
+    pub rate: Vec<i32>, pub time: Option<[f64; 12]> }
 
 /// see `Sim::geometry`
 struct Geo { sp: (Vec<usize>, Vec<usize>), new: Lattice, px: Vec<usize>, py: Vec<usize>, from: Vec<u32>, slabs: Vec<Slab> }
@@ -160,11 +161,28 @@ impl Sim {
         let n = c[0].len(); if n > i32::MAX as usize / 4 { bail!("Too many particles") }
         for k in [col::J, col::B0, col::B0 + 1, col::B0 + 2, col::A10, col::A20 + 1] { c[k] = vec![1.0; n] } c[col::T] = vec![293.0; n]; for i in 0..3 { c[col::VX + i].resize(n, 0.0) }
         c[col::AUX] = c[col::INFO].iter().map(|q| (s.mats[(q.to_bits() & 255) as usize].kind() == "foam") as u8 as f32).collect(); c[col::PID] = (0..n).map(|i| f32::from_bits(i as u32)).collect();
-        let gpu = Gpu::new(); let dt = s.dt; let mut o = Sim { s, gpu, n, nb, lat, slabs, na, stage: 0, t: 0.0, dt, steps: 0, blocks: 0, left: 0, calls: 0, bond, armour_mass, time: None, top: 0.0 };
+        let gpu = Gpu::new(); let (dt, nf) = (s.dt, s.grp.len()); let mut o = Sim { s, gpu, n, nb, lat, slabs, na, stage: 0, t: 0.0, dt, steps: 0, blocks: 0, left: 0, calls: 0, bond, armour_mass, time: None, top: 0.0, rate: vec![1; nf] }; o.pace(&c[col::INFO]);
         o.gpu.mats(&o.s.mats.iter().map(Mat::new).collect::<Vec<_>>())?; o.send_grid()?; o.upload(&c)?; Ok(o)
     }
-    fn upload(&mut self, c: &[Vec<f32>]) -> Result<()> { self.gpu.particles(self.n, c, self.dt)?; self.gpu.bonds(&self.bond.0, &self.bond.1, &self.bond.2) }
-    pub fn set_dt(&mut self, dt: f64) -> Result<()> { assert!(self.steps == 0); self.dt = dt; self.gpu.set_dt(dt) }
+    /// materials of each velocity field
+    fn stuff(&self) -> Vec<Vec<usize>> {
+        let mut of = vec![vec![]; self.s.grp.len()]; of[0] = (0..self.s.mats.len()).filter(|&m| self.s.order[m].0 == 'b').collect(); for l in &self.slabs { for &(x, y) in &l.cols { let f = l.fld[self.lat.at(x as usize, y as usize)] as usize; if !of[f].contains(&l.m) { of[f].push(l.m) } } } of
+    }
+    /// A pressure wave may not cross a cell within one step. It is fastest in ceramics, so only those need the shortest steps; other fields take 2, 4 or 8 of them at once.
+    /// Of all shortest steps that are allowed, take the one that leaves the least to calculate.
+    fn pace(&mut self, info: &[f32]) {
+        let s = &self.s; let v = s.shots.iter().map(|q| q.v).fold(0.0, f64::max); let c = s.cfg.cfl.unwrap_or(CFL); let wave: Vec<f64> = self.stuff().iter().map(|m| c * s.cfg.dx / (m.iter().map(|&m| s.mats[m].sound_speed()).fold(0.0, f64::max) + 1.5 * v)).collect();
+        // soft layers could take longer steps still, but there the shape would change too much in one step
+        let lim: Vec<f64> = wave.iter().enumerate().map(|(f, l)| l.min(if s.head.is_some() && f == wave.len() - 1 { 0.38 } else { 0.19 } * c * s.cfg.dx / v)).collect();
+        let mut n = vec![0f64; lim.len()]; for q in info { n[(q.to_bits() >> 8 & 255) as usize] += 1.0 } let least = wave.iter().zip(&n).filter(|x| *x.1 > 0.0).map(|x| *x.0).fold(f64::MAX, f64::min); if std::env::var("BL_ONE").is_ok() { return }
+        let rate = |dt: f64| lim.iter().map(|l| 1 << (l / dt * (1.0 + 1e-9)).log2().floor().clamp(0.0, 3.0) as i32).collect::<Vec<i32>>(); let busy: f64 = n.iter().sum::<f64>() * 0.08;
+        let work = |dt: f64| (busy + rate(dt).iter().zip(&n).map(|(r, n)| n / *r as f64).sum::<f64>()) / dt; let dt = lim.iter().chain(&wave).flat_map(|l| (0..4).map(move |k| l / (1 << k) as f64)).filter(|&d| d <= least * (1.0 + 1e-9) && d > least * 0.5).min_by(|a, b| work(*a).total_cmp(&work(*b))).unwrap_or(least);
+        self.dt = dt; self.rate = rate(dt);
+    }
+    /// short steps after which every field has finished a step of its own
+    pub fn unit(&self) -> usize { self.rate.iter().copied().max().unwrap_or(1) as usize }
+    fn upload(&mut self, c: &[Vec<f32>]) -> Result<()> { self.gpu.particles(self.n, c, self.dt)?; self.gpu.set_dt(self.dt, &self.rate)?; self.gpu.bonds(&self.bond.0, &self.bond.1, &self.bond.2) }
+    pub fn set_dt(&mut self, dt: f64) -> Result<()> { assert!(self.steps == 0); self.dt = dt; self.gpu.set_dt(dt, &self.rate) }
     fn send_grid(&self) -> Result<()> {
         let s = &self.s; let (kx, ky) = &s.knots[self.stage]; let rim = (s.half.0.min(s.half.1) * 0.1).min(5.0); let mid = |k: &Vec<f64>, o: f64| k.windows(2).map(|w| (w[0] + w[1]) / 2.0 - o).collect::<Vec<_>>(); let (px, py) = (mid(kx, s.ox), mid(ky, s.oy));
         let mask = px.iter().flat_map(|&x| py.iter().map(move |&y| (s.sheet.sdf(x, y) > -rim) as i32)).collect();
@@ -180,19 +198,20 @@ impl Sim {
     pub fn fire(&mut self, k: usize) -> Result<()> { let q = &self.s.shots[k]; self.gpu.fire(q.start, q.start + q.n)?; self.left = 0; self.calls = 0; self.top = 0.0; Ok(()) }
     /// damp the panel to rest, as it would be when a follow-up shot arrives
     pub fn settle(&mut self, us: f64, zmax: f64) -> Result<()> {
-        self.gpu.damp((-self.dt / 4.0).exp())?; self.step((us / self.dt) as usize)?; self.gpu.damp(1.0)?; self.gpu.settle(self.s.front - 1.5, zmax)?; self.gpu.affine()?; self.left = 0; Ok(())
+        self.gpu.damp(0.25)?; self.step((us / self.dt) as usize)?; self.gpu.damp(0.0)?; self.gpu.settle(self.s.front - 1.5, zmax)?; self.gpu.affine()?; self.left = 0; Ok(())
     }
     /// Steps until the next look at where the particles are. Nobody may leave the room kept free around it: one cell, which allows for a particle at rest that is
     /// struck by the bullet, and more for those that are faster already.
-    pub fn every(&self) -> f64 { let v0 = self.s.shots.iter().map(|q| q.v).fold(0.0, f64::max); let v = if self.top > 0.0 { (2.0 * self.top).min(1.2 * v0) } else { 1.2 * v0 }; (0.9 * self.s.cfg.dx / (v.max(1e-3) * self.dt)).clamp(1.0, 24.0).floor() }
+    pub fn every(&self) -> f64 { let v0 = self.s.shots.iter().map(|q| q.v).fold(0.0, f64::max); let v = if self.top > 0.0 { (2.0 * self.top).min(1.2 * v0) } else { 1.2 * v0 }; ((0.9 * self.s.cfg.dx / (v.max(1e-3) * self.dt)).clamp(1.0, 24.0).floor().max(self.unit() as f64) / self.unit() as f64).floor() * self.unit() as f64 }
     pub fn step(&mut self, k: usize) -> Result<()> {
+        let unit = self.unit(); let k = k.div_ceil(unit) * unit;
         for q in 0..k {
             if self.left <= 0 {
                 let t = std::time::Instant::now(); let k = self.every(); let order = self.calls == 0 || self.calls >= tidy(); if order { self.calls = 0 } let (v, b) = self.gpu.rebin(order, 2.0 * k * self.dt)?; self.left = k as i32; self.blocks = b; self.top = v as f64; if let Some(p) = &mut self.time { self.gpu.sync()?; p[11] += t.elapsed().as_secs_f64() }
                 if !v.is_finite() { bail!(Unstable) }
             }
             self.left -= 1; self.calls += 1; let full = self.left == 0 || q == k - 1;
-            for i in 0..gpu::STAGES.len() { let t = std::time::Instant::now(); self.gpu.stage(i, full)?; if let Some(p) = &mut self.time { self.gpu.sync()?; p[i] += t.elapsed().as_secs_f64() } }
+            for i in 0..gpu::STAGES.len() { let t = std::time::Instant::now(); self.gpu.stage(i, full, q % unit)?; if let Some(p) = &mut self.time { self.gpu.sync()?; p[i] += t.elapsed().as_secs_f64() } }
             self.t += self.dt; self.steps += 1;
         }
         Ok(())
@@ -216,7 +235,7 @@ impl Sim {
         for q in 1..=stage { let g = self.geometry(q); self.n = g.from.len(); self.lat = g.new; self.slabs = g.slabs; self.stage = q }
         if Self::columns().any(|k| c[k].len() != self.n) { bail!("The saved state does not fit these settings") } c[col::PID] = (0..self.n).map(|i| f32::from_bits(i as u32)).collect();
         for l in &self.slabs[..self.na] { for &(x, y) in &l.cols { let q = self.lat.at(x as usize, y as usize); for i in l.lat[q] as usize..l.lat[q] as usize + l.nz { let v = &mut c[col::INFO][i]; *v = f32::from_bits(v.to_bits() & !0xff00 | (l.fld[q] as u32) << 8) } } } // versions up to 1.2.1 numbered the fields differently
-        self.bond = bond; self.t = t; self.steps = steps; self.left = 0; self.calls = 0; self.send_grid()?; self.upload(&c)
+        self.bond = bond; self.t = t; self.steps = steps; self.left = 0; self.calls = 0; self.send_grid()?; self.upload(&c)?; self.gpu.awake()
     }
     /// Move on to a stage: put fine cells around its shots and split the coarse particles there. The panel must be at rest.
     pub fn refine(&mut self, stage: usize) -> Result<()> {

@@ -38,9 +38,9 @@ extern "C" {
     fn bl_grid(s: *mut c_void, g: *const GridIn) -> c_int;
     fn bl_bonds(s: *mut c_void, n: c_int, idx: *const i32, st: *const f32, pair: *const i32) -> c_int;
     fn bl_bond_strength(s: *mut c_void, out: *mut f32) -> c_int;
-    fn bl_affine(s: *mut c_void) -> c_int; fn bl_damp(s: *mut c_void, d: f32) -> c_int; fn bl_dt(s: *mut c_void, d: f32) -> c_int;
+    fn bl_affine(s: *mut c_void) -> c_int; fn bl_damp(s: *mut c_void, d: f32) -> c_int; fn bl_dt(s: *mut c_void, d: f32, rate: *const c_int, nf: c_int) -> c_int; fn bl_awake(s: *mut c_void) -> c_int;
     fn bl_rebin(s: *mut c_void, order: c_int, reach: f32, vmax: *mut f32, active: *mut c_int) -> c_int;
-    fn bl_stage(s: *mut c_void, stage: c_int, full: c_int) -> c_int;
+    fn bl_stage(s: *mut c_void, stage: c_int, full: c_int, phase: c_int) -> c_int;
     fn bl_fire(s: *mut c_void, a: c_int, b: c_int) -> c_int; fn bl_settle(s: *mut c_void, z0: f32, z1: f32) -> c_int;
     fn bl_sums(s: *mut c_void, out: *mut f64) -> c_int;
     fn bl_take(s: *mut c_void, col: c_int, ids: *const i32, n: c_int, out: *mut f32) -> c_int;
@@ -84,11 +84,14 @@ impl Gpu {
     pub fn bonds(&self, i: &[i32], s: &[f32], p: &[i32]) -> Result<()> { unsafe { ok(bl_bonds(self.0, i.len() as _, i.as_ptr(), s.as_ptr(), p.as_ptr())) } }
     pub fn bond_strength(&self, n: usize) -> Result<Vec<f32>> { let mut v = vec![0f32; n]; unsafe { ok(bl_bond_strength(self.0, v.as_mut_ptr()))? } Ok(v) }
     pub fn affine(&self) -> Result<()> { unsafe { ok(bl_affine(self.0)) } }
-    pub fn set_dt(&self, d: f64) -> Result<()> { unsafe { ok(bl_dt(self.0, d as f32)) } }
+    /// the shortest time step, and how many of them make one step of each field
+    pub fn set_dt(&self, d: f64, rate: &[i32]) -> Result<()> { unsafe { ok(bl_dt(self.0, d as f32, rate.as_ptr(), rate.len() as _)) } }
+    /// calculate the head from now on, whether anything is near it or not
+    pub fn awake(&self) -> Result<()> { unsafe { ok(bl_awake(self.0)) } }
     pub fn damp(&self, d: f64) -> Result<()> { unsafe { ok(bl_damp(self.0, d as f32)) } }
     /// top speed, blocks in use
     pub fn rebin(&self, order: bool, reach: f64) -> Result<(f32, usize)> { let (mut v, mut n) = (0., 0); unsafe { ok(bl_rebin(self.0, order as _, reach as f32, &mut v, &mut n))? } Ok((v, n as usize)) }
-    pub fn stage(&self, k: usize, full: bool) -> Result<()> { unsafe { ok(bl_stage(self.0, k as _, full as _)) } }
+    pub fn stage(&self, k: usize, full: bool, phase: usize) -> Result<()> { unsafe { ok(bl_stage(self.0, k as _, full as _, phase as _)) } }
     pub fn fire(&self, a: usize, b: usize) -> Result<()> { unsafe { ok(bl_fire(self.0, a as _, b as _)) } }
     pub fn settle(&self, a: f64, b: f64) -> Result<()> { unsafe { ok(bl_settle(self.0, a as f32, b as f32)) } }
     /// kinetic energy of bullets, armour and head, then work used up in each
