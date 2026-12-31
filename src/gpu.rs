@@ -4,7 +4,7 @@ use std::ffi::{c_char, c_int, c_void, CStr};
 
 pub mod col {
     pub const X: usize = 0; pub const J: usize = 3; pub const VX: usize = 4; pub const VOL: usize = 7; pub const B0: usize = 17; pub const A10: usize = 23; pub const A20: usize = 26; pub const T: usize = 31;
-    pub const AUX: usize = 33; pub const W: usize = 34; pub const WMAX: usize = 45; pub const INFO: usize = 46; pub const PID: usize = 47; pub const CELL: usize = 48; pub const N: usize = 49;
+    pub const AUX: usize = 33; pub const W: usize = 34; pub const WMAX: usize = 45; pub const INFO: usize = 46; pub const PID: usize = 47; pub const N: usize = 48;
     pub const DEAD: u32 = 1 << 16; pub const WAIT: u32 = 1 << 17; pub const FAIL: u32 = 1 << 18; pub const S0: usize = 39;
 }
 
@@ -25,8 +25,8 @@ impl Mat {
     }
 }
 #[repr(C)]
-struct GridIn { nx: c_int, ny: c_int, nz: c_int, nf: c_int, dx: f32, inv: f32, sx: c_int, sy: c_int, mu: f32, clamp: c_int, cz1: f32, hf: c_int, k: [*const f32; 3], lut: [*const i32; 3], nlut: [c_int; 3], mask: *const i32, grp: *const i32, fill: *const f32, rho: *const f32, bulk: *const f32, unit: *const f32 }
-pub struct Grid { pub k: [Vec<f64>; 3], pub nf: usize, pub dx: f64, pub sx: i32, pub sy: i32, pub mu: f64, pub clamp: i32, pub cz1: f64, pub hf: i32, pub mask: Vec<i32>, pub grp: Vec<i32>, pub fill: Vec<f32>, pub rho: Vec<f32>, pub bulk: Vec<f32>, pub unit: Vec<f32> }
+struct GridIn { nx: c_int, ny: c_int, nz: c_int, nf: c_int, dx: f32, inv: f32, sx: c_int, sy: c_int, mu: f32, clamp: c_int, cz1: f32, hf: c_int, k: [*const f32; 3], lut: [*const i32; 3], nlut: [c_int; 3], mask: *const i32, grp: *const i32, fill: *const f32, rho: *const f32, bulk: *const f32, unit: *const f32, stiff: *const f32 }
+pub struct Grid { pub k: [Vec<f64>; 3], pub nf: usize, pub dx: f64, pub sx: i32, pub sy: i32, pub mu: f64, pub clamp: i32, pub cz1: f64, pub hf: i32, pub mask: Vec<i32>, pub grp: Vec<i32>, pub fill: Vec<f32>, pub rho: Vec<f32>, pub bulk: Vec<f32>, pub unit: Vec<f32>, pub stiff: Vec<f32> }
 #[repr(C)] pub struct Pack { pub ext: [f32; 3], pub vtop: f32 }
 
 extern "C" {
@@ -38,7 +38,7 @@ extern "C" {
     fn bl_grid(s: *mut c_void, g: *const GridIn) -> c_int;
     fn bl_bonds(s: *mut c_void, n: c_int, idx: *const i32, st: *const f32, pair: *const i32) -> c_int;
     fn bl_bond_strength(s: *mut c_void, out: *mut f32) -> c_int;
-    fn bl_affine(s: *mut c_void) -> c_int; fn bl_damp(s: *mut c_void, d: f32) -> c_int; fn bl_dt(s: *mut c_void, d: f32, rate: *const c_int, nf: c_int) -> c_int; fn bl_awake(s: *mut c_void) -> c_int;
+    fn bl_affine(s: *mut c_void) -> c_int; fn bl_press(s: *mut c_void) -> c_int; fn bl_damp(s: *mut c_void, d: f32) -> c_int; fn bl_dt(s: *mut c_void, d: f32, rate: *const c_int, nf: c_int) -> c_int; fn bl_awake(s: *mut c_void) -> c_int;
     fn bl_rebin(s: *mut c_void, order: c_int, reach: f32, vmax: *mut f32, active: *mut c_int) -> c_int;
     fn bl_stage(s: *mut c_void, stage: c_int, full: c_int, phase: c_int) -> c_int;
     fn bl_fire(s: *mut c_void, a: c_int, b: c_int) -> c_int; fn bl_settle(s: *mut c_void, z0: f32, z1: f32) -> c_int;
@@ -67,7 +67,7 @@ pub struct Event(*mut c_void);
 unsafe impl Send for Event {}
 impl Event { pub fn wait(self) -> Result<()> { unsafe { ok(bl_wait(self.0)) } } }
 
-pub const STAGES: [&str; 11] = ["clear", "scatter", "mirror", "normalize", "glue", "contact", "edges", "mirror back", "glue break", "gather", "material"];
+pub const STAGES: [&str; 10] = ["clear", "scatter", "mirror", "normalize", "glue", "contact", "edges", "mirror back", "glue break", "update"];
 pub struct Gpu(*mut c_void);
 impl Gpu {
     pub fn new() -> Gpu { Gpu(unsafe { bl_new() }) }
@@ -78,11 +78,12 @@ impl Gpu {
         let inv = 1.0 / (0.98 * g.dx); let k: Vec<Vec<f32>> = g.k.iter().map(|k| k.iter().map(|&x| x as f32).collect()).collect();
         let lut: Vec<Vec<i32>> = g.k.iter().map(|k| (0..(k[k.len() - 1] * inv) as usize + 3).map(|i| (k.partition_point(|&v| v <= i as f64 / inv) as i32 - 1).clamp(0, k.len() as i32 - 2)).collect()).collect();
         let a = GridIn { nx: k[0].len() as i32 - 1, ny: k[1].len() as i32 - 1, nz: k[2].len() as i32 - 1, nf: g.nf as i32, dx: g.dx as f32, inv: inv as f32, sx: g.sx, sy: g.sy, mu: g.mu as f32, clamp: g.clamp, cz1: g.cz1 as f32, hf: g.hf,
-            k: [k[0].as_ptr(), k[1].as_ptr(), k[2].as_ptr()], lut: [lut[0].as_ptr(), lut[1].as_ptr(), lut[2].as_ptr()], nlut: [lut[0].len() as i32, lut[1].len() as i32, lut[2].len() as i32], mask: g.mask.as_ptr(), grp: g.grp.as_ptr(), fill: g.fill.as_ptr(), rho: g.rho.as_ptr(), bulk: g.bulk.as_ptr(), unit: g.unit.as_ptr() };
+            k: [k[0].as_ptr(), k[1].as_ptr(), k[2].as_ptr()], lut: [lut[0].as_ptr(), lut[1].as_ptr(), lut[2].as_ptr()], nlut: [lut[0].len() as i32, lut[1].len() as i32, lut[2].len() as i32], mask: g.mask.as_ptr(), grp: g.grp.as_ptr(), fill: g.fill.as_ptr(), rho: g.rho.as_ptr(), bulk: g.bulk.as_ptr(), unit: g.unit.as_ptr(), stiff: g.stiff.as_ptr() };
         unsafe { ok(bl_grid(self.0, &a)) }
     }
     pub fn bonds(&self, i: &[i32], s: &[f32], p: &[i32]) -> Result<()> { unsafe { ok(bl_bonds(self.0, i.len() as _, i.as_ptr(), s.as_ptr(), p.as_ptr())) } }
     pub fn bond_strength(&self, n: usize) -> Result<Vec<f32>> { let mut v = vec![0f32; n]; unsafe { ok(bl_bond_strength(self.0, v.as_mut_ptr()))? } Ok(v) }
+    pub fn press(&self) -> Result<()> { unsafe { ok(bl_press(self.0)) } }
     pub fn affine(&self) -> Result<()> { unsafe { ok(bl_affine(self.0)) } }
     /// the shortest time step, and how many of them make one step of each field
     pub fn set_dt(&self, d: f64, rate: &[i32]) -> Result<()> { unsafe { ok(bl_dt(self.0, d as f32, rate.as_ptr(), rate.len() as _)) } }
