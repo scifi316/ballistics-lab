@@ -203,7 +203,9 @@ The finished program is `target/release/ballistics-lab.exe`. It needs none of th
 - **Fine detail follows the shot:** cells are finest around the shot being fired and up to 4 times wider far away. Before the next shot the grid moves and the coarse particles there are split.
   On a 160 x 120 mm sheet this gave bulges within 6 % of keeping every impact fine from the start, in about 30 % less time. "Fine grid: around all shots" switches it off.
 - **Time steps:** a step may not be longer than a pressure wave needs to cross a cell, and that wave is fastest in ceramics. So each layer has its own step: ceramics take the shortest, metals and the bullet usually twice that, a head four times.
-  Contact between layers is worked out at every short step, so momentum stays exact. The head is not calculated until something comes near it. On an RTX 3090 Ti two 400 µs shots of .50 BMG with a head went from 309 to 177 s and from 216 to 138 s.
+  Contact between layers is worked out at every short step, so momentum stays exact. The head is not calculated until something comes near it. On an RTX 3090 Ti two 400 µs shots of .50 BMG with a head went from 309 to 114 s and from 216 to 111 s, together with the next point.
+- **One pass per step:** particles read the grid, update their material and write to the next grid in one go, so speeds and gradients never leave the graphics processor. Volume change and pressure are averaged over the particles that shared a cell when they were last sorted.
+  Sums on the grid are whole numbers, two to a 64-bit addition. That takes half the memory operations, and a repeated run gives exactly the same result.
 - **What limits speed:** on an RTX 3090 Ti a large sheet draws about 437 of 477 W, and the main steps are held back by the card's memory. RT and Tensor cores are not used: the work is scattered memory access
   at full precision, not ray tests or low-precision matrix products. Memory is not short: 12 million particles take about 3 GB.
 - **Sheets, tiles, shots:** neighboring tiles never share a velocity field, so they can part and hit each other. Between shots the panel is damped to rest and loose pieces are removed; damage, dents and heat stay.
@@ -221,14 +223,14 @@ Speed at which the projectile starts to go through (speed range halved five time
 
 | Test | Published | Simulated | Used for tuning |
 |---|---|---|---|
-| 20 mm blunt steel, 12 mm Weldox 460E | 184.5 m/s | 186 (+1 %) | yes, shear band |
+| 20 mm blunt steel, 12 mm Weldox 460E | 184.5 m/s | 191 (+4 %) | yes, shear band |
 | 36 mm steel disc, 10 mm 7075-T651 | 194 m/s | 207 (+6 %) | yes, shear band |
-| 36 mm steel disc, 5 mm 7075-T651 | 133 m/s | 160 (+20 %) | yes, shear band |
+| 36 mm steel disc, 5 mm 7075-T651 | 133 m/s | 164 (+23 %) | yes, shear band |
 | .30-06 M2 AP, 14.2 mm titanium Grade 5, at a 0.4 mm grid | 704.5 m/s | 670 (-5 %) | yes, no shear band term |
-| 14.7 mm blunt titanium rod, 112 g, 6.35 mm titanium Grade 5 | 138 to 185 m/s | 136 | yes, no shear band term |
+| 14.7 mm blunt titanium rod, 112 g, 6.35 mm titanium Grade 5 | 138 to 185 m/s | 131 | yes, no shear band term |
 | 12.7 mm blunt titanium cylinder, 3.8 mm 2024-T3 | 189 m/s | 206 (+9 %) | no |
 | 9 mm FMJ, 2 mm steel sheet | 332 m/s | 325 (-2 %) | no |
-| 17 gr fragment, 4.1 mm UHMWPE | 565 m/s | 585 (+4 %) | yes, fiber strain |
+| 17 gr fragment, 4.1 mm UHMWPE | 565 m/s | 569 (+1 %) | yes, fiber strain |
 | 20 mm fragment, 10 mm UHMWPE | 394 m/s | 408 (+4 %) | yes, fiber strain |
 | 20 mm fragment, 20 mm UHMWPE | 620 m/s | 485 (-22 %) | no |
 
@@ -239,9 +241,9 @@ Back-face bulge of UHMWPE (`check bulge zhu,arl9,arlb 0.8`):
 
 | Test | Measured | Simulated | Used for tuning |
 |---|---|---|---|
-| 9 mm at 335 m/s, 11 mm thick, 300 mm panel | 14.6 mm at 400 µs | 14.4 mm at 400 µs | yes, ply shear and sliding |
-| 9 mm FMJ at 436 m/s, 10.7 kg/m², 380 mm panel | 16.3 to 17.1 mm | 17.1 mm | no |
-| 5.56 mm steel ball at 406 m/s, 254 mm panel | 3.3 mm | 3.2 mm | no |
+| 9 mm at 335 m/s, 11 mm thick, 300 mm panel | 14.6 mm at 400 µs | 14.3 mm at 400 µs | yes, ply shear and sliding |
+| 9 mm FMJ at 436 m/s, 10.7 kg/m², 380 mm panel | 16.3 to 17.1 mm | 17.3 mm | no |
+| 5.56 mm steel ball at 406 m/s, 254 mm panel | 3.3 mm | 3.3 mm | no |
 
 The ball test does not state its panel weight; the weight of the other panels in that report was assumed.
 
@@ -249,7 +251,7 @@ Skin and gelatin (`check gel ball 180 0.4 1400 0.05` and `check gel skin 85,90,9
 
 | Test | Published | Simulated | Used for tuning |
 |---|---|---|---|
-| 4.5 mm steel ball at 180 m/s into 10 % gelatin | 85 ± 5 mm deep | 89 mm | strength yes, this speed no |
+| 4.5 mm steel ball at 180 m/s into 10 % gelatin | 85 ± 5 mm deep | 91 mm | strength yes, this speed no |
 | 1.1 g fragment, speed at which it breaks the skin | 98 m/s goat skin, 94 a human skin simulant | 85 to 90 m/s | yes, skin strength |
 
 Also checked (`check physics`): momentum is conserved to 0.001 %, the pressure wave in aluminum travels within 2 % of theory, bullet mass is exact.
