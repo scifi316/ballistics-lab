@@ -4,7 +4,7 @@ use std::ffi::{c_char, c_int, c_void, CStr};
 
 pub mod col {
     pub const X: usize = 0; pub const J: usize = 3; pub const VX: usize = 4; pub const VOL: usize = 7; pub const B0: usize = 17; pub const A10: usize = 23; pub const A20: usize = 26; pub const T: usize = 31;
-    pub const AUX: usize = 33; pub const W: usize = 34; pub const WMAX: usize = 45; pub const INFO: usize = 46; pub const PID: usize = 47; pub const N: usize = 48;
+    pub const AUX: usize = 33; pub const W: usize = 34; pub const WMAX: usize = 45; pub const INFO: usize = 46; pub const PID: usize = 47; pub const CELL: usize = 48; pub const N: usize = 49;
     pub const DEAD: u32 = 1 << 16; pub const WAIT: u32 = 1 << 17; pub const FAIL: u32 = 1 << 18; pub const S0: usize = 39;
 }
 
@@ -67,7 +67,7 @@ pub struct Event(*mut c_void);
 unsafe impl Send for Event {}
 impl Event { pub fn wait(self) -> Result<()> { unsafe { ok(bl_wait(self.0)) } } }
 
-pub const STAGES: [&str; 10] = ["clear", "scatter", "mirror", "normalize", "glue", "contact", "edges", "mirror back", "glue break", "update"];
+pub const STAGES: [&str; 11] = ["clear", "scatter", "mirror", "normalize", "glue", "contact", "edges", "mirror back", "glue break", "gather", "material"];
 pub struct Gpu(*mut c_void);
 impl Gpu {
     pub fn new() -> Gpu { Gpu(unsafe { bl_new() }) }

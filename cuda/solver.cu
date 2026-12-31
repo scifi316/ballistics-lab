@@ -11,7 +11,7 @@
 #include <vector>
 
 enum Col { X, Y, Z, J, VX, VY, VZ, VOL, C0, C1, C2, C3, C4, C5, C6, C7, C8, B0, B1, B2, B3, B4, B5, A10, A11, A12, A20, A21, A22,
-           EP, RATE, T_, D_, AUX, W_, OP, FE0, FE1, PR, S0, S1, S2, S3, S4, S5, WMAX, INFO, PID, NCOL };
+           EP, RATE, T_, D_, AUX, W_, OP, FE0, FE1, PR, S0, S1, S2, S3, S4, S5, WMAX, INFO, PID, CELL, NCOL };
 // INFO bits: 0-7 material, 8-15 velocity field, 16 out of play, 17 waiting to be fired, 18 failed
 #define DEAD (1u << 16)
 #define WAIT (1u << 17)
@@ -127,7 +127,7 @@ __global__ void k_affine(int n, Part p, Grid g) {
 }
 
 // ------------------------------------------------------------------ the step
-__global__ void k_clear(int n, int off, float4* gv, float* gm) { IDF; gm[64 + i] = 0; gv[64 + i] = make_float4(0, 0, 0, 0); }
+__global__ void k_clear(int n, int off, float4* gv, float2* dv, float* gm) { IDF; gm[64 + i] = 0; gv[64 + i] = make_float4(0, 0, 0, 0); dv[64 + i] = make_float2(0, 0); }
 
 __constant__ Mat MT[64];
 
@@ -271,37 +271,34 @@ __global__ void k_bond_break(int n, Part p, Grid g, const int* where, const int*
       if ((f & FAIL) || (q >= 0 && gl[(pair[t] * nc + q) * 64 + (((a & 3) << 4) | ((b & 3) << 2) | (c & 3))] > 1)) bs[t] = 0; }
 }
 
-struct Ends { float s[3], u[3], h;               // which two of the three nodes bound the averaging cell: sign, one or zero, distance
-    DEV Ends(const Ax& a) { const bool hi = a.e == a.c; s[0] = hi ? 0.f : -1.f; s[1] = hi ? -1.f : 1.f; s[2] = hi ? 1.f : 0.f; u[0] = hi ? 0.f : 1.f; u[1] = 1; u[2] = hi ? 1.f : 0.f; h = hi ? a.d[2] - a.d[1] : a.d[1] - a.d[0]; } };
-// Gather and material update in one pass, so that velocity gradients never travel to memory and back.
-// Volume change is averaged over each cell to avoid volumetric locking: it follows from the eight corners of the cell, which are the same for all its particles.
-// full: also store stress and pressure, needed for recording and before a new block layout
-__global__ void k_update(int n, int off, Part p, Grid g, const float4* gv, float2* pnext, int full) {
-    IDF; unsigned info = INF(i); if (info & IDLE) return; const int f = (info >> 8) & 255; const float dt = g.dt[f]; float3 v = make_float3(0, 0, 0), c0 = v, c1 = v, c2 = v; float div = 0;
-    {
-        const Ax x = axis(F(X), g.kx, g.px, g.lx, g.inv), y = axis(F(Y), g.ky, g.py, g.ly, g.inv), z = axis(F(Z), g.kz, g.pz, g.lz, g.inv);
-        const Near nb(g, f, x.c, y.c, z.c); const Ends ex(x), ey(y), ez(z); float dx = 0, dy = 0, dz = 0;
-        for (int a = 0; a < 3; a++) for (int b = 0; b < 3; b++) {
-            const float wab = x.w[a] * y.w[b], pa = ex.s[a] * ey.u[b], pb = ex.u[a] * ey.s[b], pc = ex.u[a] * ey.u[b]; float3 s = make_float3(0, 0, 0), r = s;
-            for (int c = 0; c < 3; c++) {
-                const float4 o = gv[nb.at(x.c - 1 + a, y.c - 1 + b, z.c - 1 + c)]; const float w = wab * z.w[c]; const float3 u = make_float3(o.x * w, o.y * w, o.z * w); s = s + u; r = r + z.d[c] * u;
-                dx += pa * ez.u[c] * o.x; dy += pb * ez.u[c] * o.y; dz += pc * ez.s[c] * o.z;
-            }
-            v = v + s; c0 = c0 + x.d[a] * s; c1 = c1 + y.d[b] * s; c2 = c2 + r;
-        }
-        c0 = x.m * c0; c1 = y.m * c1; c2 = z.m * c2;
-        div = .25f * (dx / ex.h + dy / ey.h + dz / ez.h);
+__global__ void k_g2p(int n, int off, Part p, Grid g, const float4* gv, float2* dv) {
+    IDF; const unsigned q = INF(i); if (q & IDLE) return; const int f = (q >> 8) & 255; const float dt = g.dt[f];
+    const Ax x = axis(F(X), g.kx, g.px, g.lx, g.inv), y = axis(F(Y), g.ky, g.py, g.ly, g.inv), z = axis(F(Z), g.kz, g.pz, g.lz, g.inv);
+    const Near nb(g, f, x.c, y.c, z.c); float3 v = make_float3(0, 0, 0), c0 = v, c1 = v, c2 = v;
+    for (int a = 0; a < 3; a++) for (int b = 0; b < 3; b++) {
+        const float wab = x.w[a] * y.w[b]; float3 s = make_float3(0, 0, 0), r = s;
+        for (int c = 0; c < 3; c++) { const float4 o = gv[nb.at(x.c - 1 + a, y.c - 1 + b, z.c - 1 + c)]; const float w = wab * z.w[c]; const float3 u = make_float3(o.x * w, o.y * w, o.z * w); s = s + u; r = r + z.d[c] * u; }
+        v = v + s; c0 = c0 + x.d[a] * s; c1 = c1 + y.d[b] * s; c2 = c2 + r;
     }
+    c0 = x.m * c0; c1 = y.m * c1; c2 = z.m * c2;
+    F(VX) = v.x; F(VY) = v.y; F(VZ) = v.z; F(C0) = c0.x; F(C1) = c0.y; F(C2) = c0.z; F(C3) = c1.x; F(C4) = c1.y; F(C5) = c1.z; F(C6) = c2.x; F(C7) = c2.y; F(C8) = c2.z;
     float X1 = F(X) + dt * v.x, Y1 = F(Y) + dt * v.y, Z1 = F(Z) + dt * v.z;
     if (g.sx >= 0 && X1 < g.px[g.sx]) X1 = 2 * g.px[g.sx] - X1;
     if (g.sy >= 0 && Y1 < g.py[g.sy]) Y1 = 2 * g.py[g.sy] - Y1;
-    F(VX) = v.x; F(VY) = v.y; F(VZ) = v.z; F(X) = X1; F(Y) = Y1; F(Z) = Z1;
-    if (!(X1 > g.kx[3] && Y1 > g.ky[3] && Z1 > g.kz[3] && X1 < g.kx[g.nx - 4] && Y1 < g.ky[g.ny - 4] && Z1 < g.kz[g.nz - 4])) { INF(i) = info | DEAD; return; }
+    // volume change is averaged over each cell to avoid volumetric locking
+    const int m = node(g, f, x.e, y.e, z.e); const float vol = F(VOL) * F(J); float* o = (float*)&dv[m]; atomicAdd(o, vol * (c0.x + c1.y + c2.z)); atomicAdd(o + 1, vol);
+    ((int*)p.c[CELL])[i] = m; F(X) = X1; F(Y) = Y1; F(Z) = Z1;
+    if (!(X1 > g.kx[3] && Y1 > g.ky[3] && Z1 > g.kz[3] && X1 < g.kx[g.nx - 4] && Y1 < g.ky[g.ny - 4] && Z1 < g.kz[g.nz - 4])) INF(i) = q | DEAD;
+}
+
+// full: also store stress and pressure, needed for recording and before a new block layout
+__global__ void k_stress(int n, int off, Part p, Grid g, const float2* dv, float2* pnext, int full) {
+    IDF; unsigned info = INF(i); if (info & IDLE) return; const float dt = g.dt[(info >> 8) & 255];
     const Mat& mt = MT[info & 255]; const float vol = F(VOL);
-    const float l00 = c0.x, l10 = c0.y, l20 = c0.z, l01 = c1.x, l11 = c1.y, l21 = c1.z, l02 = c2.x, l12 = c2.y, l22 = c2.z;
-    const Ax ax = axis(X1, g.kx, g.px, g.lx, g.inv), ay = axis(Y1, g.ky, g.py, g.ly, g.inv), az = axis(Z1, g.kz, g.pz, g.lz, g.inv);
+    const float l00 = F(C0), l10 = F(C1), l20 = F(C2), l01 = F(C3), l11 = F(C4), l21 = F(C5), l02 = F(C6), l12 = F(C7), l22 = F(C8);
+    const Ax ax = axis(F(X), g.kx, g.px, g.lx, g.inv), ay = axis(F(Y), g.ky, g.py, g.ly, g.inv), az = axis(F(Z), g.kz, g.pz, g.lz, g.inv);
     const float hl = fminf(fmaxf(g.kx[ax.c + 1] - g.kx[ax.c], g.ky[ay.c + 1] - g.ky[ay.c]), F(WMAX));        // local cell size, or the particle's own if that is finer
-    div = clampf(div, -.2f / dt, .2f / dt);
+    const float2 q2 = dv[((int*)p.c[CELL])[i]]; float div = q2.y > 0 ? q2.x / q2.y : l00 + l11 + l22; div = clampf(div, -.2f / dt, .2f / dt);
     const float Jold = F(J); float J1 = clampf(Jold * (1 + dt * div), .35f, 3.f);
     // elastic strain, volume-free part
     Sym be;
@@ -418,7 +415,7 @@ __global__ void k_update(int n, int off, Part p, Grid g, const float4* gv, float
     const float m = vol * mt.rho, h = dt * vol * J1, a = h * ax.m, b = h * ay.m, c = h * az.m;
     F(C0) = m * l00 - a * s.a[0]; F(C1) = m * l10 - a * s.a[3]; F(C2) = m * l20 - a * s.a[4]; F(C3) = m * l01 - b * s.a[3]; F(C4) = m * l11 - b * s.a[1]; F(C5) = m * l21 - b * s.a[5];
     F(C6) = m * l02 - c * s.a[4]; F(C7) = m * l12 - c * s.a[5]; F(C8) = m * l22 - c * s.a[2];
-    float* o = (float*)&pnext[node(g, f, ax.e, ay.e, az.e)]; const float vj = vol * J1; atomicAdd(o, vj * press); atomicAdd(o + 1, vj);
+    float* o = (float*)&pnext[node(g, (info >> 8) & 255, ax.e, ay.e, az.e)]; const float vj = vol * J1; atomicAdd(o, vj * press); atomicAdd(o + 1, vj);
 }
 
 // ------------------------------------------------------------------ recording and measuring
@@ -464,7 +461,7 @@ struct Buf { void* p = nullptr; size_t cap = 0;
 struct Solver {
     int rate[16], ps[16], pe[16], bs[17]; bool laid = false, asleep = true;      // fields: steps per update, first particle and the one after the last, first block. laid: particles are in order, all of them. asleep: nothing has come near the head yet
     bool soft = false; int n = 0, live = 0, na = 0, nc = 0, nm = 0, nbond = 0; float dt = 0; Grid g{}; Part p{};
-    Buf cols, spare, key, key2, ord, ord2, where, flag, slot, list, cf, cslot, clist, tmp, gridf, gridi, gv, gm, pc, gb, gl, gs, bi, bs_, bp, ids, pack, img, tiny, sq; int nids = 0;
+    Buf cols, spare, key, key2, ord, ord2, where, flag, slot, list, cf, cslot, clist, tmp, gridf, gridi, gv, gm, dv, pc, gb, gl, gs, bi, bs_, bp, ids, pack, img, tiny, sq; int nids = 0;
     float* scratch = nullptr;
 };
 extern "C" const char* bl_error() { return msg; }
@@ -533,14 +530,14 @@ API bl_rebin(Solver* s, int order, float reach, float* vmax, int* active) {
         RUN(k_key, n, s->p, g, top, (unsigned*)s->key.p, (unsigned*)s->ord.p);
         cub::DoubleBuffer<unsigned> k((unsigned*)s->key.p, (unsigned*)s->key2.p), v((unsigned*)s->ord.p, (unsigned*)s->ord2.p); TRY(cub::DeviceRadixSort::SortPairs(s->tmp.p, b2, k, v, n, 0, bits));
         if (!part) { RUN(k_live, n, k.Current(), top, tiny + 1); TRY(cudaMemcpy(&s->live, tiny + 1, 4, cudaMemcpyDeviceToHost)); }
-        for (int c = 0; c < NCOL; c++) { RUN(k_perm, n, v.Current(), s->p.c[c], s->scratch); if (part) { TRY(cudaMemcpy(s->p.c[c], s->scratch, (size_t)n * 4, cudaMemcpyDeviceToDevice)); continue; } float* t = s->p.c[c]; s->p.c[c] = s->scratch; s->scratch = t; }
+        for (int c = 0; c < NCOL; c++) { if (c == CELL) continue; RUN(k_perm, n, v.Current(), s->p.c[c], s->scratch); if (part) { TRY(cudaMemcpy(s->p.c[c], s->scratch, (size_t)n * 4, cudaMemcpyDeviceToDevice)); continue; } float* t = s->p.c[c]; s->p.c[c] = s->scratch; s->scratch = t; }
         RUN(k_where, n, (int*)s->p.c[PID], (int*)s->where.p);
         int cnt[16]; TRY(cudaMemset(tiny + 40, 0, 64)); RUN(k_count, n, s->p, tiny + 40); TRY(cudaMemcpy(cnt, tiny + 40, g.nf * 4, cudaMemcpyDeviceToHost)); int at = 0; for (int f = 0; f < g.nf; f++) { if (part && f == g.hf) break; s->ps[f] = at; at += cnt[f]; s->pe[f] = at; } s->laid = true;
     }
     if (g.hf && s->asleep && s->nc) { int k; TRY(cudaMemset(tiny + 60, 0, 4)); RUN(k_touch, s->nc, g, (int*)s->clist.p + 1, tiny + 60); TRY(cudaMemcpy(&k, tiny + 60, 4, cudaMemcpyDeviceToHost)); if (k || getenv("BL_AWAKE")) s->asleep = false; }
     TRY(cudaMemcpy(vmax, tiny, 4, cudaMemcpyDeviceToHost)); *active = s->na;
-    const size_t m = (size_t)(s->na + 1) * 64; if (s->gv.need(m * 16, 1.25) || s->gm.need(m * 4, 1.25) || s->pc.need(m * 8, 1.25)) return 1;
-    TRY(cudaMemset(s->gv.p, 0, m * 16)); TRY(cudaMemset(s->gm.p, 0, m * 4)); TRY(cudaMemset(s->pc.p, 0, m * 8));
+    const size_t m = (size_t)(s->na + 1) * 64; if (s->gv.need(m * 16, 1.25) || s->gm.need(m * 4, 1.25) || s->dv.need(m * 8, 1.25) || s->pc.need(m * 8, 1.25)) return 1;
+    TRY(cudaMemset(s->gv.p, 0, m * 16)); TRY(cudaMemset(s->gm.p, 0, m * 4)); TRY(cudaMemset(s->dv.p, 0, m * 8)); TRY(cudaMemset(s->pc.p, 0, m * 8));
     if (s->nbond && s->nc) { const size_t q = (size_t)s->nc * 64 * 3 * 4; if (s->gb.need(q, 1.5) || s->gl.need(q, 1.5)) return 1; }
     s->soft = false; for (int f = 0; f < g.nf; f++) if (g.fill[f] > 1) s->soft = true;
     if (s->soft && s->nc) { const size_t q = (size_t)s->nc * 64; if (s->gs.need(q * 4, 1.5)) return 1; TRY(cudaMemset(s->gs.p, 0, q * 4)); RUN(k_tough, s->live, s->p, g, (int*)s->cslot.p, (float*)s->gs.p); }
@@ -548,18 +545,18 @@ API bl_rebin(Solver* s, int order, float reach, float* vmax, int* active) {
 }
 
 
-enum Stage { CLEAR, P2G, FOLD, NORMALIZE, BONDS, CONTACT, EDGES, UNFOLD, BREAK, UPDATE };
+enum Stage { CLEAR, P2G, FOLD, NORMALIZE, BONDS, CONTACT, EDGES, UNFOLD, BREAK, G2P, STRESS };
 // Fields with longer steps take part in the first and the last of the short steps that make up one of theirs. In between their grid velocities stay as they are,
 // and contact with other fields goes on changing them, so momentum passes exactly.
 API bl_stage(Solver* s, int stage, int full, int phase) {
-    const Grid& g = s->g; const int na = s->na * 64, nc = s->nc; float4* gv = (float4*)s->gv.p; float2* pc = (float2*)s->pc.p; float *gm = (float*)s->gm.p, *gb = (float*)s->gb.p, *gl = (float*)s->gl.p; const int* list = (int*)s->list.p;
+    const Grid& g = s->g; const int na = s->na * 64, nc = s->nc; float4* gv = (float4*)s->gv.p; float2 *dv = (float2*)s->dv.p, *pc = (float2*)s->pc.p; float *gm = (float*)s->gm.p, *gb = (float*)s->gb.p, *gl = (float*)s->gl.p; const int* list = (int*)s->list.p;
     const bool first = stage <= NORMALIZE; int fa = 0; const int n1 = g.ny * g.nz, n2 = g.nx * g.nz;
     auto each = [&](auto go) { // neighbouring fields that take part are done in one go
         while (fa < g.nf) { auto on = [&](int f) { return (first ? phase % s->rate[f] == 0 : (phase + 1) % s->rate[f] == 0) && !(f == g.hf && g.hf && s->asleep); }; if (!on(fa)) { fa++; continue; } int fb = fa + 1; while (fb < g.nf && on(fb) && s->pe[fb - 1] == s->ps[fb]) fb++; if (go(fa, fb)) return 1; fa = fb; } return 0; };
 #define PART(k, ...) return each([&](int a, int b) { RUNF(k, s->ps[a], s->pe[b - 1], __VA_ARGS__); return 0; })
 #define NODE(k, ...) RUNF(k, s->bs[a] * 64, s->bs[b] * 64, __VA_ARGS__)
     switch (stage) {
-        case CLEAR: return each([&](int a, int b) { NODE(k_clear, gv, gm); return 0; });
+        case CLEAR: return each([&](int a, int b) { NODE(k_clear, gv, dv, gm); return 0; });
         case P2G: PART(k_p2g, s->p, g, gv, pc, gm);
         case FOLD: return each([&](int a, int b) { if (g.sx >= 0) RUNF(k_fold, a * n1, b * n1, g, 0, 0, gv, gm); if (g.sy >= 0) RUNF(k_fold, a * n2, b * n2, g, 1, 0, gv, gm); return 0; });
         case UNFOLD: if (g.sx >= 0) RUNF(k_fold, 0, g.nf * n1, g, 0, 1, gv, gm); if (g.sy >= 0) RUNF(k_fold, 0, g.nf * n2, g, 1, 1, gv, gm); break;
@@ -568,7 +565,8 @@ API bl_stage(Solver* s, int stage, int full, int phase) {
         case CONTACT: RUN(k_contact, nc * 64, g, s->dt, (int*)s->clist.p + 1, gv, gm, s->nbond > 0, gb, gl, nc, s->soft ? (float*)s->gs.p : nullptr); break;
         case EDGES: if (g.clamp) RUN(k_edges, na, g, list, gv); break;
         case BREAK: if (s->nbond && nc) RUN(k_bond_break, s->nbond, s->p, g, (int*)s->where.p, (int*)s->bi.p, (float*)s->bs_.p, (int*)s->bp.p, (int*)s->cslot.p, nc, gl); break;
-        case UPDATE: PART(k_update, s->p, g, gv, pc, full);
+        case G2P: PART(k_g2p, s->p, g, gv, dv);
+        case STRESS: PART(k_stress, s->p, g, dv, pc, full);
     }
     return 0;
 }

@@ -129,7 +129,7 @@ pub struct Sim { pub s: Setup, pub gpu: Gpu, pub n: usize, /// bullet particles 
     pub nb: usize, pub lat: Lattice, /// armour layers from front to back, then skin and flesh of the head
     pub slabs: Vec<Slab>, /// number of armour layers
     pub na: usize, pub stage: usize, pub t: f64, pub dt: f64, pub steps: u64, pub blocks: usize, left: i32, calls: u32, bond: (Vec<i32>, Vec<f32>, Vec<i32>), pub armour_mass: f64, pub top: f64, /// short steps per step of each field
-    pub rate: Vec<i32>, pub time: Option<[f64; 11]> }
+    pub rate: Vec<i32>, pub time: Option<[f64; 12]> }
 
 /// see `Sim::geometry`
 struct Geo { sp: (Vec<usize>, Vec<usize>), new: Lattice, px: Vec<usize>, py: Vec<usize>, from: Vec<u32>, slabs: Vec<Slab> }
@@ -215,7 +215,7 @@ impl Sim {
         let unit = self.unit(); let k = k.div_ceil(unit) * unit;
         for q in 0..k {
             if self.left <= 0 {
-                let t = std::time::Instant::now(); let k = self.every(); let order = self.calls == 0 || self.calls >= tidy(); if order { self.calls = 0 } let (v, b) = self.gpu.rebin(order, 2.0 * k * self.dt)?; self.left = k as i32; self.blocks = b; self.top = v as f64; if let Some(p) = &mut self.time { self.gpu.sync()?; p[10] += t.elapsed().as_secs_f64() }
+                let t = std::time::Instant::now(); let k = self.every(); let order = self.calls == 0 || self.calls >= tidy(); if order { self.calls = 0 } let (v, b) = self.gpu.rebin(order, 2.0 * k * self.dt)?; self.left = k as i32; self.blocks = b; self.top = v as f64; if let Some(p) = &mut self.time { self.gpu.sync()?; p[11] += t.elapsed().as_secs_f64() }
                 if !v.is_finite() { bail!(Unstable) }
             }
             self.left -= 1; self.calls += 1; let full = self.left == 0 || q == k - 1;
@@ -236,7 +236,7 @@ impl Sim {
         Geo { sp, new, px, py, from, slabs }
     }
     /// what has to be stored to go on later: every column that is not worked out again, and the glue
-    pub fn columns() -> impl Iterator<Item = usize> { (0..col::N).filter(|k| !(col::S0..col::WMAX).contains(k) && *k != col::PID) }
+    pub fn columns() -> impl Iterator<Item = usize> { (0..col::N).filter(|k| !(col::S0..col::WMAX).contains(k) && *k != col::PID && *k != col::CELL) }
     pub fn glue(&self) -> Result<(Vec<i32>, Vec<f32>, Vec<i32>)> { Ok((self.bond.0.clone(), if self.bond.0.is_empty() { vec![] } else { self.gpu.bond_strength(self.bond.0.len())? }, self.bond.2.clone())) }
     /// Carry on from stored columns. Only right after `new`.
     pub fn restore(&mut self, stage: usize, t: f64, steps: u64, mut c: Vec<Vec<f32>>, bond: (Vec<i32>, Vec<f32>, Vec<i32>)) -> Result<()> {
@@ -266,7 +266,7 @@ impl Sim {
             for (at, v, m, w) in part { let k = v.len(); xyz[at..at + k].copy_from_slice(&v); share[at..at + k].fill(m); wmax[at..at + k].fill(w) }
         }
         let mut c: Vec<Vec<f32>> = vec![vec![]; col::N]; for k in 0..3 { c[k] = xyz.iter().map(|p| p[k]).collect() }
-        for k in 3..col::N { if (8..17).contains(&k) { continue } if k == col::PID { c[k] = (0..n).map(|i| f32::from_bits(i as u32)).collect(); continue } if k == col::WMAX { c[k] = std::mem::take(&mut wmax); continue }
+        for k in 3..col::N { if k == col::CELL || (8..17).contains(&k) { continue } if k == col::PID { c[k] = (0..n).map(|i| f32::from_bits(i as u32)).collect(); continue } if k == col::WMAX { c[k] = std::mem::take(&mut wmax); continue }
             let a = take(k)?; c[k] = from.par_iter().zip(&share).map(|(&i, &s)| if k == col::VOL || k == col::W { a[i as usize] * s } else { a[i as usize] }).collect() }
         if !self.bond.0.is_empty() {
             let st = self.gpu.bond_strength(self.bond.0.len())?; let mut at = vec![-1i32; self.n]; for (i, &p) in self.bond.0.iter().enumerate() { at[p as usize] = i as i32 } let mut b = (vec![], vec![], vec![]);
