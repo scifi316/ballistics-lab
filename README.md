@@ -247,8 +247,8 @@ Skin and gelatin (`check gel ball 180 0.4 1400 0.05` and `check gel skin 85,90,9
 
 | Test | Published | Simulated | Used for tuning |
 |---|---|---|---|
-| 4.5 mm steel ball at 180 m/s into 10 % gelatin | 85 ± 5 mm deep | 85 mm | strength yes, this speed no |
-| 1.1 g fragment, speed at which it breaks the skin | 98 m/s goat skin, 94 a human skin simulant | 90 to 95 m/s | yes, skin strength |
+| 4.5 mm steel ball at 180 m/s into 10 % gelatin | 85 ± 5 mm deep | 89 mm | strength yes, this speed no |
+| 1.1 g fragment, speed at which it breaks the skin | 98 m/s goat skin, 94 a human skin simulant | 85 to 90 m/s | yes, skin strength |
 
 Also checked (`check physics`): momentum is conserved to 0.001 %, the pressure wave in aluminum travels within 2 % of theory, bullet mass is exact.
 
