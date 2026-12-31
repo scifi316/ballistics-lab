@@ -185,7 +185,8 @@ DEV void scatter(bool on, int f, const Ax& x, const Ax& y, const Ax& z, float m,
 
 __global__ void k_p2g(int n, int off, Part p, Grid g, float4* gv, float* gm) {
     const int t = off + blockIdx.x * blockDim.x + threadIdx.x, i = min(t, n - 1); const unsigned q = INF(i); const bool on = t < n && !(q & IDLE);
-    const Ax x = axis(F(X), g.kx, g.px, g.lx, g.inv), y = axis(F(Y), g.ky, g.py, g.ly, g.inv), z = axis(F(Z), g.kz, g.pz, g.lz, g.inv); const float vol = F(VOL), m = on ? vol * MT[q & 255].rho : 0;
+    // particles that are out of play may be anywhere, so they get a place that is always on the grid
+    const Ax x = axis(on ? F(X) : g.px[4], g.kx, g.px, g.lx, g.inv), y = axis(on ? F(Y) : g.py[4], g.ky, g.py, g.ly, g.inv), z = axis(on ? F(Z) : g.pz[4], g.kz, g.pz, g.lz, g.inv); const float vol = F(VOL), m = on ? vol * MT[q & 255].rho : 0;
     scatter(on, (q >> 8) & 255, x, y, z, m, on ? vol * F(J) : 0, m * make_float3(F(VX), F(VY), F(VZ)), make_float3(F(C0), F(C1), F(C2)), make_float3(F(C3), F(C4), F(C5)), make_float3(F(C6), F(C7), F(C8)), g, gv, gm);
 }
 
@@ -304,7 +305,10 @@ __global__ void k_bond_break(int n, Part p, Grid g, const int* where, const int*
 // GO: go straight on to the next scatter, into a second grid. Then velocity and momentum matrix never leave the registers either.
 template <bool GO> __global__ void k_update(int n, int off, Part p, Grid g, const unsigned* label, const float4* gv, float2* pnext, int full, float4* out, float* gm) {
     const int t0 = off + blockIdx.x * blockDim.x + threadIdx.x, i = min(t0, n - 1); unsigned info = INF(i); bool on = t0 < n && !(info & IDLE); const int f = (info >> 8) & 255; const float dt = g.dt[f];
-    __shared__ Pair sum[256]; sum[threadIdx.x] = 0; __syncthreads(); const int team = label[i] & 255; const float cell = 1 / (g.dx * g.dx * g.dx);
+    // number the groups of this block: 0 for the first, one more at every change of label. Loose debris can have a group for every particle.
+    __shared__ long long amount[256], total[256]; __shared__ int heads[9]; const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31; amount[threadIdx.x] = total[threadIdx.x] = 0;
+    const bool lead = threadIdx.x == 0 || label[i - (t0 < n)] != label[i]; const unsigned leads = __ballot_sync(0xffffffffu, lead); if (lane == 0) heads[warp] = __popc(leads);
+    __syncthreads(); int team = __popc(leads << (31 - lane)) - 1; for (int w = 0; w < warp; w++) team += heads[w]; const float cell = 1 / (g.dx * g.dx * g.dx);
     float3 v = make_float3(0, 0, 0), c0 = v, c1 = v, c2 = v; float div = 0; const float vj0 = F(VOL) * F(J);
     if (on) {
         const Ax x = axis(F(X), g.kx, g.px, g.lx, g.inv), y = axis(F(Y), g.ky, g.py, g.ly, g.inv), z = axis(F(Z), g.kz, g.pz, g.lz, g.inv);
@@ -316,9 +320,10 @@ template <bool GO> __global__ void k_update(int n, int off, Part p, Grid g, cons
         }
         c0 = x.m * c0; c1 = y.m * c1; c2 = z.m * c2;
 
-        div = c0.x + c1.y + c2.z; atomicAdd(&sum[team], pair(clampf(div * dt, -.25f, .25f) * vj0 * cell * 6.7e7f, vj0 * cell * 1.6e7f));
+        div = c0.x + c1.y + c2.z; atomicAdd((Pair*)&amount[team], (Pair)(long long)(clampf(div * dt, -.25f, .25f) * vj0 * cell * 1.1e9f)); atomicAdd((Pair*)&total[team], (Pair)(long long)(vj0 * cell * 1.6e7f));
     }
-    __syncthreads(); if (on) { const int2 q = parts(sum[team]); div = q.y > 0 ? q.x * (1.6e7f / 6.7e7f) / (q.y * dt) : div; } __syncthreads(); sum[threadIdx.x] = 0; __syncthreads();
+    __syncthreads(); if (on && total[team] > 0) div = (float)amount[team] / (float)total[team] * (1.6e7f / 1.1e9f) / dt;
+    __syncthreads(); amount[threadIdx.x] = total[threadIdx.x] = 0; __syncthreads();
     Sym s; Ax ax, ay, az; float press = 0, J1 = 1, X1 = 0, Y1 = 0, Z1 = 0;
     if (on) {
     X1 = F(X) + dt * v.x; Y1 = F(Y) + dt * v.y; Z1 = F(Z) + dt * v.z;
@@ -349,8 +354,9 @@ template <bool GO> __global__ void k_update(int n, int off, Part p, Grid g, cons
     float T = F(T_), ep = F(EP), D = F(D_), work = 0; const float T0 = T, ep0 = ep, D0 = D; bool fail = info & FAIL; const bool fail0 = fail;
     const float mu = 1 / J1 - 1, r0 = F(RATE), rate = fmaxf(r0, 1e-6f), lr = logf(fmaxf(rate * 1e6f, 1.f)); float dep = 0, Yl = 0; Sym extra = diag(0);
 
+    float spent = 0;       // what hot material gives up when it swells until it is free of pressure. Broken pieces do that again and again, so it has to come out of their heat
     if (mt.kind <= 1) {
-        const float eth = mt.gamma * mt.rho * mt.cp * (T - 293);
+        const float eth = mt.gamma * mt.rho * mt.cp * (T - 293), swell = clampf(eth / mt.K, 0, .6f); spent = .5f * fmaxf(eth, 0) * swell / (1 - swell);
         if (mu > 0) { const float den = fmaxf(1 - (mt.s - 1) * mu, .25f); press = mt.K * mu * (1 + (1 - .5f * mt.gamma) * mu) / (den * den) + eth; } else press = mt.K * mu + eth;
     }
     if (mt.kind == 0) {
@@ -371,7 +377,7 @@ template <bool GO> __global__ void k_update(int n, int off, Part p, Grid g, cons
             }
             if (D >= 1 || press < -mt.spall) { fail = true; D = 1; Yl = 0; }
         }
-        if (fail && press < 0) { press = 0; J1 = fminf(J1, 1); }
+        if (fail && press < 0) { press = 0; if (J1 > 1) { T -= spent / (mt.rho * mt.cp); work -= spent; J1 = 1; } }
     } else if (mt.kind == 1) {
         float3 a1 = make_float3(F(A10), F(A11), F(A12)), a2 = make_float3(F(A20), F(A21), F(A22));
         auto grow = [&](float3 a) { return a + dt * make_float3(l00 * a.x + l01 * a.y + l02 * a.z, l10 * a.x + l11 * a.y + l12 * a.z, l20 * a.x + l21 * a.y + l22 * a.z); };
@@ -418,7 +424,7 @@ template <bool GO> __global__ void k_update(int n, int off, Part p, Grid g, cons
             const float w = Yl * fmaxf(qr - Yl, 0) / G3 + cap * fabsf(t12 - t12c) / mt.G; work += w; T += .9f * w / rc; ep += fmaxf(qr - Yl, 0) / G3 + fabsf(t12 - t12c) / (1.732f * mt.G); Yl = q;
         }
         if (q > Yl) dep = (q - Yl) / G3;
-        if (fail && press < 0) { press = 0; J1 = fminf(J1, 1); }
+        if (fail && press < 0) { press = 0; if (J1 > 1) { T -= spent / (mt.rho * mt.cp); work -= spent; J1 = 1; } }
         D = .34f * fail + .33f * (flags & 1) + .165f * (flags & 2);
     } else if (mt.kind == 2) {
         press = mt.K * mu; if (mu > 0) press += mt.K2 * mu * mu + mt.K3 * mu * mu * mu;
@@ -445,19 +451,19 @@ template <bool GO> __global__ void k_update(int n, int off, Part p, Grid g, cons
     if (fail != fail0) INF(i) = info | FAIL;
     s = s + extra;
     if (full) { F(PR) = press; for (int k = 0; k < 6; k++) p.c[S0 + k][i] = s.a[k]; }
-        atomicAdd(&sum[team], pair(clampf(press / g.stiff[f], -4, 4) * F(VOL) * J1 * cell * 4e6f, F(VOL) * J1 * cell * 1.6e7f));
+        atomicAdd((Pair*)&amount[team], (Pair)(long long)(clampf(press / g.stiff[f], -4, 4) * F(VOL) * J1 * cell * 1.1e9f)); atomicAdd((Pair*)&total[team], (Pair)(long long)(F(VOL) * J1 * cell * 1.6e7f));
     }
     __syncthreads(); float3 mv = make_float3(0, 0, 0); float m = 0, room = 0;
     if (on) {
-        const int2 q = parts(sum[team]); press = q.y > 0 ? q.x * (1.6e7f / 4e6f) / q.y * g.stiff[f] : press;
+        const float mean = total[team] > 0 ? (float)amount[team] / (float)total[team] * (1.6e7f / 1.1e9f) : press / g.stiff[f]; press = mean * g.stiff[f];
         // the momentum matrix for the next scatter takes the place of the velocity gradient; it holds the mean pressure
         const float vol = F(VOL), h = dt * vol * J1, a = h * ax.m, b = h * ay.m, c = h * az.m; m = vol * MT[info & 255].rho; room = vol * J1; mv = m * v;
         c0 = make_float3(m * c0.x - a * (s.a[0] - press), m * c0.y - a * s.a[3], m * c0.z - a * s.a[4]); c1 = make_float3(m * c1.x - b * s.a[3], m * c1.y - b * (s.a[1] - press), m * c1.z - b * s.a[5]);
         c2 = make_float3(m * c2.x - c * s.a[4], m * c2.y - c * s.a[5], m * c2.z - c * (s.a[2] - press));
         if (!GO) { F(C0) = c0.x; F(C1) = c0.y; F(C2) = c0.z; F(C3) = c1.x; F(C4) = c1.y; F(C5) = c1.z; F(C6) = c2.x; F(C7) = c2.y; F(C8) = c2.z; }
-        if (threadIdx.x == 0 || label[i - 1] != label[i]) atomicAdd((Pair*)&pnext[node(g, f, ax.e, ay.e, az.e)], sum[team]);        // the first of each group passes its pressure on, for contact
+        if (lead) { const float share = fminf((float)total[team], 6.4e7f) * .0625f; atomicAdd((Pair*)&pnext[node(g, f, ax.e, ay.e, az.e)], pair(clampf(mean, -4, 4) * .25f * share, share)); }        // the first of each group passes its pressure on, for contact
     }
-    if (GO) { if (!on) { ax = axis(F(X), g.kx, g.px, g.lx, g.inv); ay = axis(F(Y), g.ky, g.py, g.ly, g.inv); az = axis(F(Z), g.kz, g.pz, g.lz, g.inv); } scatter(on, f, ax, ay, az, m, room, mv, c0, c1, c2, g, out, gm); }
+    if (GO) { if (!on) { ax = axis(g.px[4], g.kx, g.px, g.lx, g.inv); ay = axis(g.py[4], g.ky, g.py, g.ly, g.inv); az = axis(g.pz[4], g.kz, g.pz, g.lz, g.inv); } scatter(on, f, ax, ay, az, m, room, mv, c0, c1, c2, g, out, gm); }
 }
 
 // ------------------------------------------------------------------ recording and measuring
