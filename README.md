@@ -202,6 +202,8 @@ The finished program is `target/release/ballistics-lab.exe`. It needs none of th
   and neighboring GPU threads add up their shares before one of them writes to the grid. A run that goes unstable repeats itself with shorter time steps.
 - **Fine detail follows the shot:** cells are finest around the shot being fired and up to 4 times wider far away. Before the next shot the grid moves and the coarse particles there are split.
   On a 160 x 120 mm sheet this gave bulges within 6 % of keeping every impact fine from the start, in about 30 % less time. "Fine grid: around all shots" switches it off.
+- **Time steps:** a step may not be longer than a pressure wave needs to cross a cell, and that wave is fastest in ceramics. So each layer has its own step: ceramics take the shortest, metals and the bullet usually twice that, a head four times.
+  Contact between layers is worked out at every short step, so momentum stays exact. The head is not calculated until something comes near it. On an RTX 3090 Ti two 400 µs shots of .50 BMG with a head went from 309 to 177 s and from 216 to 138 s.
 - **What limits speed:** on an RTX 3090 Ti a large sheet draws about 437 of 477 W, and the main steps are held back by the card's memory. RT and Tensor cores are not used: the work is scattered memory access
   at full precision, not ray tests or low-precision matrix products. Memory is not short: 12 million particles take about 3 GB.
 - **Sheets, tiles, shots:** neighboring tiles never share a velocity field, so they can part and hit each other. Between shots the panel is damped to rest and loose pieces are removed; damage, dents and heat stay.
