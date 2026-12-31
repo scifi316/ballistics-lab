@@ -97,18 +97,32 @@ impl Setup {
         let f = |g: &[f64], w: &[f64], n: &[usize]| { let (mut a, mut b) = (vec![], vec![]); for i in 0..g.len() { let q = w[i] / n[i] as f64; for c in 0..n[i] { a.push(g[i] - w[i] / 2.0 + (c as f64 + 0.5) * q); b.push(q) } } (a, b) }; let (gx, wx) = f(&l.gx, &l.wx, &s.0); let (gy, wy) = f(&l.gy, &l.wy, &s.1); Lattice { gx, gy, wx, wy }
     }
     /// particles in each stage, grid cells, expected seconds
+    /// A pressure wave may not cross a cell within one step. It is fastest in ceramics, so only those need the shortest steps; other fields take 2, 4 or 8 of them at once.
+    /// Of all shortest steps that are allowed, take the one that leaves the least to calculate. `of`: materials of each field, `n`: its particles.
+    fn pace(&self, of: &[Vec<usize>], n: &[f64]) -> (f64, Vec<i32>) {
+        let v = self.shots.iter().map(|q| q.v).fold(0.0, f64::max); let c = self.cfg.cfl.unwrap_or(CFL); let wave: Vec<f64> = of.iter().map(|m| c * self.cfg.dx / (m.iter().map(|&m| self.mats[m].sound_speed()).fold(0.0, f64::max) + 1.5 * v)).collect();
+        // soft layers could take longer steps still, but there the shape would change too much in one step
+        let lim: Vec<f64> = wave.iter().enumerate().map(|(f, l)| l.min(if self.head.is_some() && f == wave.len() - 1 { 0.38 } else { 0.19 } * c * self.cfg.dx / v)).collect();
+        let least = wave.iter().zip(n).filter(|x| *x.1 > 0.0).map(|x| *x.0).fold(f64::MAX, f64::min);
+        let rate = |dt: f64| lim.iter().zip(n).map(|(l, n)| if *n > 0.0 { 1 << (l / dt * (1.0 + 1e-9)).log2().floor().clamp(0.0, 3.0) as i32 } else { 1 }).collect::<Vec<i32>>(); let busy: f64 = n.iter().sum::<f64>() * 0.08;
+        let work = |dt: f64| (busy + rate(dt).iter().zip(n).map(|(r, n)| n / *r as f64).sum::<f64>()) / dt; let dt = lim.iter().chain(&wave).flat_map(|l| (0..4).map(move |k| l / (1 << k) as f64)).filter(|&d| d <= least * (1.0 + 1e-9) && d > least * 0.5).min_by(|a, b| work(*a).total_cmp(&work(*b))).unwrap_or(least);
+        (dt, rate(dt))
+    }
     pub fn plan(&self) -> Plan {
-        let mut lat = self.lattice0(); let (mut parts, mut secs) = (vec![], 2.0); let nh: usize = self.head_planes().iter().map(|p| p.3.len()).sum(); let last = *self.stage_of.last().unwrap();
+        let mut lat = self.lattice0(); let (mut parts, mut secs) = (vec![], 2.0); let nh: usize = self.head_planes().iter().map(|p| p.3.len()).sum(); let last = *self.stage_of.last().unwrap(); let find = |r: char, k: &str| self.order.iter().position(|o| o.0 == r && o.1 == k).unwrap();
+        let mut of = vec![vec![]; self.grp.len()]; of[0] = (0..self.mats.len()).filter(|&m| self.order[m].0 == 'b').collect(); for (i, l) in self.layers.iter().enumerate() { of[self.base[i % self.base.len()]].push(find('a', &l.mat)) } if let Some(h) = &self.cfg.head { of[self.grp.len() - 1] = vec![find('h', &h.skin_mat), find('h', &h.flesh_mat)] }
         for q in 0..self.knots.len() {
             if q > 0 { lat = Self::refine(&lat, &self.split(&lat, q)) }
-            let n: usize = (0..lat.gx.len()).into_par_iter().map(|i| { let mut n = 0; for j in 0..lat.gy.len() { if self.sheet.sdf(lat.gx[i], lat.gy[j]) <= 0.0 { for l in &self.layers { if sheet::tile_at(l.tiled(), lat.gx[i], lat.gy[j]).0 <= 1e-9 { n += self.planes(l) } } if self.at_head(lat.gx[i], lat.gy[j]) { n += nh } } } n }).sum();
+            let zero = || vec![0usize; self.grp.len()]; let per = (0..lat.gx.len()).into_par_iter().map(|i| { let mut n = zero(); for j in 0..lat.gy.len() { if self.sheet.sdf(lat.gx[i], lat.gy[j]) <= 0.0 { for (k, l) in self.layers.iter().enumerate() { if sheet::tile_at(l.tiled(), lat.gx[i], lat.gy[j]).0 <= 1e-9 { n[self.base[k % self.base.len()]] += self.planes(l) } } if self.at_head(lat.gx[i], lat.gy[j]) { *n.last_mut().unwrap() += nh } } } n }).reduce(zero, |a, b| a.iter().zip(&b).map(|(a, b)| a + b).collect());
+            let n: usize = per.iter().sum(); let mut some: Vec<f64> = per.iter().map(|&n| n as f64).collect(); some[0] = 1.0; let (dt, rate) = self.pace(&of, &some); let head = if self.head.is_some() { *some.last().unwrap() } else { 0.0 };
+            let work = some.iter().zip(&rate).map(|(n, r)| n / *r as f64).sum::<f64>() - 0.5 * head / *rate.last().unwrap() as f64; // the head often sleeps for half of the run or more
             let us = self.cfg.tmax.min(240.0); let k = self.stage_of.iter().filter(|s| **s == q).count() as f64; let autos = (0..self.shots.len()).filter(|&i| self.stage_of[i] == q && i > 0 && self.shots[i].delay.is_none()).count() as f64;
-            let span = if k > 1.0 && autos > 0.0 { us * k } else { us } + 24.0 * autos; let span = match self.cfg.run { Some(t) if q == last => span - us + t, _ => span }; secs += span / self.dt * (n as f64 * NS + 1.6e-4) + n as f64 * 1e-6; parts.push(n);
+            let span = if k > 1.0 && autos > 0.0 { us * k } else { us } + 24.0 * autos; let span = match self.cfg.run { Some(t) if q == last => span - us + t, _ => span }; secs += span / dt * (work * NS + n as f64 * 0.15e-9 + 1.6e-4) + n as f64 * 1e-6; parts.push(n);
         }
         let k = &self.knots[0]; Plan { cells: k.0.len() * k.1.len() * self.kz.len() * self.grp.len(), bytes: *parts.iter().max().unwrap() as f64 * 225.0 + 6e8, particles: parts, seconds: secs, minlayer: self.layers.iter().map(|l| l.t).fold(f64::MAX, f64::min) / self.cfg.dx }
     }
 }
-const NS: f64 = 1.3e-9;
+const NS: f64 = 0.8e-9;
 #[derive(Clone, Debug, Default)] pub struct Plan { pub particles: Vec<usize>, pub cells: usize, pub bytes: f64, pub seconds: f64, pub minlayer: f64 }
 
 pub struct Sim { pub s: Setup, pub gpu: Gpu, pub n: usize, /// bullet particles come first
@@ -168,17 +182,11 @@ impl Sim {
     fn stuff(&self) -> Vec<Vec<usize>> {
         let mut of = vec![vec![]; self.s.grp.len()]; of[0] = (0..self.s.mats.len()).filter(|&m| self.s.order[m].0 == 'b').collect(); for l in &self.slabs { for &(x, y) in &l.cols { let f = l.fld[self.lat.at(x as usize, y as usize)] as usize; if !of[f].contains(&l.m) { of[f].push(l.m) } } } of
     }
-    /// A pressure wave may not cross a cell within one step. It is fastest in ceramics, so only those need the shortest steps; other fields take 2, 4 or 8 of them at once.
-    /// Of all shortest steps that are allowed, take the one that leaves the least to calculate.
     fn pace(&mut self, info: &[f32]) {
-        let s = &self.s; let v = s.shots.iter().map(|q| q.v).fold(0.0, f64::max); let c = s.cfg.cfl.unwrap_or(CFL); let wave: Vec<f64> = self.stuff().iter().map(|m| c * s.cfg.dx / (m.iter().map(|&m| s.mats[m].sound_speed()).fold(0.0, f64::max) + 1.5 * v)).collect();
-        // soft layers could take longer steps still, but there the shape would change too much in one step
-        let lim: Vec<f64> = wave.iter().enumerate().map(|(f, l)| l.min(if s.head.is_some() && f == wave.len() - 1 { 0.38 } else { 0.19 } * c * s.cfg.dx / v)).collect();
-        let mut n = vec![0f64; lim.len()]; for q in info { n[(q.to_bits() >> 8 & 255) as usize] += 1.0 } let least = wave.iter().zip(&n).filter(|x| *x.1 > 0.0).map(|x| *x.0).fold(f64::MAX, f64::min); if std::env::var("BL_ONE").is_ok() { return }
-        let rate = |dt: f64| lim.iter().map(|l| 1 << (l / dt * (1.0 + 1e-9)).log2().floor().clamp(0.0, 3.0) as i32).collect::<Vec<i32>>(); let busy: f64 = n.iter().sum::<f64>() * 0.08;
-        let work = |dt: f64| (busy + rate(dt).iter().zip(&n).map(|(r, n)| n / *r as f64).sum::<f64>()) / dt; let dt = lim.iter().chain(&wave).flat_map(|l| (0..4).map(move |k| l / (1 << k) as f64)).filter(|&d| d <= least * (1.0 + 1e-9) && d > least * 0.5).min_by(|a, b| work(*a).total_cmp(&work(*b))).unwrap_or(least);
-        self.dt = dt; self.rate = rate(dt);
+        let mut n = vec![0f64; self.s.grp.len()]; for q in info { n[(q.to_bits() >> 8 & 255) as usize] += 1.0 } if std::env::var("BL_ONE").is_err() { (self.dt, self.rate) = self.s.pace(&self.stuff(), &n) }
     }
+    /// the same step for everything, as in versions up to 1.2.1
+    pub fn single(&mut self) -> Result<()> { let dt = self.s.dt; self.rate.fill(1); self.set_dt(dt) }
     /// short steps after which every field has finished a step of its own
     pub fn unit(&self) -> usize { self.rate.iter().copied().max().unwrap_or(1) as usize }
     fn upload(&mut self, c: &[Vec<f32>]) -> Result<()> { self.gpu.particles(self.n, c, self.dt)?; self.gpu.set_dt(self.dt, &self.rate)?; self.gpu.bonds(&self.bond.0, &self.bond.1, &self.bond.2) }
@@ -235,7 +243,8 @@ impl Sim {
         for q in 1..=stage { let g = self.geometry(q); self.n = g.from.len(); self.lat = g.new; self.slabs = g.slabs; self.stage = q }
         if Self::columns().any(|k| c[k].len() != self.n) { bail!("The saved state does not fit these settings") } c[col::PID] = (0..self.n).map(|i| f32::from_bits(i as u32)).collect();
         for l in &self.slabs[..self.na] { for &(x, y) in &l.cols { let q = self.lat.at(x as usize, y as usize); for i in l.lat[q] as usize..l.lat[q] as usize + l.nz { let v = &mut c[col::INFO][i]; *v = f32::from_bits(v.to_bits() & !0xff00 | (l.fld[q] as u32) << 8) } } } // versions up to 1.2.1 numbered the fields differently
-        self.bond = bond; self.t = t; self.steps = steps; self.left = 0; self.calls = 0; self.send_grid()?; self.upload(&c)?; self.gpu.awake()
+        self.bond = bond; self.t = t; self.steps = steps; self.left = 0; self.calls = 0; self.send_grid()?; self.upload(&c)?;
+        let hf = self.s.grp.len() - 1; if self.s.head.is_some() && c[col::INFO].iter().enumerate().any(|(i, q)| (q.to_bits() >> 8 & 255) as usize == hf && (4..7).any(|k| c[k][i] != 0.0)) { self.gpu.awake()? } Ok(())
     }
     /// Move on to a stage: put fine cells around its shots and split the coarse particles there. The panel must be at rest.
     pub fn refine(&mut self, stage: usize) -> Result<()> {

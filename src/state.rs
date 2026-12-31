@@ -9,7 +9,8 @@ pub const FILE: &str = "state.bin";
 const MAGIC: &[u8; 8] = b"BLSTATE1";
 
 #[derive(Serialize, Deserialize)]
-pub struct Notes { pub stage: usize, pub t: f64, pub dt: f64, pub steps: u64, pub cfl: Option<f64>, pub fired: usize, pub esum: f64, pub close: f64, pub tracks: Vec<Track>, pub meta: Meta }
+pub struct Notes { pub stage: usize, pub t: f64, pub dt: f64, pub steps: u64, pub cfl: Option<f64>, /// short steps per step of each velocity field; none in states of versions up to 1.2.1
+    #[serde(default)] pub rate: Vec<i32>, pub fired: usize, pub esum: f64, pub close: f64, pub tracks: Vec<Track>, pub meta: Meta }
 pub struct State { pub notes: Notes, pub cols: Vec<Vec<f32>>, pub glue: (Vec<i32>, Vec<f32>, Vec<i32>) }
 
 /// like bytes of all numbers together: compresses better
