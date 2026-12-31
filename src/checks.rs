@@ -50,7 +50,7 @@ fn physics(l: &Library) -> Result<()> {
 fn stages(l: &Library, c: &Config, secs: f64, warm: usize) -> Result<()> {
     let mut s = Sim::new(Setup::new(c, l)?)?; s.fire(0)?; s.step(warm)?; s.gpu.sync()?; let (t, k) = (std::time::Instant::now(), s.steps); while t.elapsed().as_secs_f64() < secs { s.step(48)?; s.gpu.sync()? } let w = t.elapsed().as_secs_f64() / (s.steps - k) as f64;
     let (_, free, total) = gpu::device()?; println!("N={:.2}M active={:.2}M nodes, card memory in use {:.1} GiB, {:.2} ms/step, {:.0} M particle-steps/s", s.n as f64 / 1e6, s.blocks as f64 * 64e-6, (total - free) as f64 / 1.0737e9, w * 1e3, s.n as f64 / w / 1e6);
-    s.time = Some([0.; 12]); let k = s.steps; s.step(96)?; let n = (s.steps - k) as f64; let t = s.time.unwrap(); println!("  steps between sorts {:.1}, top speed {:.0} m/s, fields {}, dt {:.4}, rates {:?}", s.every(), s.top * 1e3, s.s.grp.len(), s.dt, s.rate); println!("  {}", (0..12).filter(|&i| t[i] / n > 2e-6).map(|i| format!("{} {:.2}", if i < 11 { gpu::STAGES[i] } else { "sort" }, t[i] / n * 1e3)).collect::<Vec<_>>().join(", ")); Ok(())
+    s.time = Some([0.; 11]); let k = s.steps; s.step(96)?; let n = (s.steps - k) as f64; let t = s.time.unwrap(); println!("  steps between sorts {:.1}, top speed {:.0} m/s, fields {}, dt {:.4}, rates {:?}", s.every(), s.top * 1e3, s.s.grp.len(), s.dt, s.rate); println!("  {}", (0..11).filter(|&i| t[i] / n > 2e-6).map(|i| format!("{} {:.2}", if i < 10 { gpu::STAGES[i] } else { "sort" }, t[i] / n * 1e3)).collect::<Vec<_>>().join(", ")); Ok(())
 }
 /// Particles near the impact as plain numbers, for studying contact: x y z volume v info damage, one column after the other.
 fn dump(s: &Sim, out: &Path, reach: f64) -> Result<()> {
