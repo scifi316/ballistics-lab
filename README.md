@@ -262,7 +262,7 @@ Also checked (`check physics`): momentum is conserved to 0.001 %, the pressure w
 - Materials marked "unconfirmed" use constants quoted from memory; "estimate" means an engineering guess. That covers aramid, glass and carbon fiber, foam, plastics, rubber, wood, bone and many of the alloys. In particular the untuned laminates look weak.
 - Layers thinner than two or three grid cells bend only approximately. Glue strength is approximate.
 - Close calls: speeds can be off by 20 to 25 %, and a shot near the limit can flip with the grid.
-- **The head.** Skin and gelatin are each tuned to one kind of test. There is no skull, the block is flat, and nothing says how a real head would react. Gelatin resists a bullet somewhat too much on coarse grids.
+- **The head.** Skin and gelatin are each tuned to one kind of test. There is no skull, the block is flat, and nothing says how a real head would react. Gelatin resists a bullet somewhat too much on coarse grids. Loose bits smaller than a grid cell are slowed by a simple drag and strength rule for their size; no test of bits this small checks it. Versions up to 1.2.1 let them fly through the head untouched.
 - Room temperature, flat panels, no clay behind.
 
 Each material lists its source and whether it is published, scaled or an estimate (Materials, Edit).

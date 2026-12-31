@@ -18,12 +18,14 @@ fn kind(m: &Material) -> u32 { let g = m.text("group"); if m.kind() == "fibre" {
 /// the chosen key, if a choice was made just now
 pub fn list(ui: &mut Ui, id: &str, width: f32, shown: &str, chips: &[&str], items: Vec<Item>, now: &str) -> Option<String> {
     let sid = ui.make_persistent_id((id, "find")); let mut st: State = ui.data(|d| d.get_temp(sid)).unwrap_or_default(); let mut out = None;
-    let r = ComboBox::from_id_salt(id).width(width).height(640.).truncate().selected_text(shown).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show_ui(ui, |ui| {
-        ui.set_min_width(350.); let f = ui.add(TextEdit::singleline(&mut st.find).hint_text("Search").desired_width(f32::INFINITY)); if !st.was { f.request_focus() } let enter = f.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+    // As tall as the larger space above or below the button allows. Only the list itself may scroll, never the whole popup.
+    let (y, s) = (ui.next_widget_position().y, ui.ctx().screen_rect()); let tall = ((s.bottom() - y).max(y - s.top()) - ui.spacing().interact_size.y - 28.).clamp(180., 540.);
+    let r = ComboBox::from_id_salt(id).width(width).height(tall + 60.).truncate().selected_text(shown).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show_ui(ui, |ui| {
+        ui.set_min_width(350.); let top = ui.cursor().top(); let f = ui.add(TextEdit::singleline(&mut st.find).hint_text("Search").desired_width(f32::INFINITY)); if !st.was { f.request_focus() } let enter = f.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         ui.horizontal_wrapped(|ui| { ui.spacing_mut().item_spacing.x = 4.; for (i, c) in chips.iter().enumerate() { if ui.selectable_label(st.tag == i, *c).clicked() { st.tag = i } } }); ui.separator();
         let words: Vec<String> = st.find.to_lowercase().split_whitespace().map(String::from).collect(); let hit: Vec<&Item> = items.iter().filter(|x| (st.tag == 0 || x.tags >> st.tag & 1 == 1) && { let n = format!("{} {} {} {}", x.name, x.group, x.note, x.more).to_lowercase(); words.iter().all(|w| n.contains(w.as_str())) }).collect();
         if enter { out = hit.iter().find(|x| !x.key.is_empty()).map(|x| x.key.to_string()) }
-        ScrollArea::vertical().max_height(430.).min_scrolled_height(430.).auto_shrink([false, true]).show(ui, |ui| { let mut g = ""; if hit.is_empty() { ui.label(RichText::new("Nothing matches").color(DIM)); }
+        let room = (tall - (ui.cursor().top() - top)).max(60.); ScrollArea::vertical().max_height(room).min_scrolled_height(room).auto_shrink([false, true]).show(ui, |ui| { let mut g = ""; if hit.is_empty() { ui.label(RichText::new("Nothing matches").color(DIM)); }
             for x in hit { if x.group != g { g = x.group; ui.add_space(4.); ui.label(RichText::new(g).color(DIM).size(12.)); }
                 let (q, s) = ui.allocate_exact_size(vec2(ui.available_width(), 23.), Sense::click()); if !ui.is_rect_visible(q) { continue } let on = x.key == now; if on || s.hovered() { ui.painter().rect_filled(q, 3., if on { Color32::from_rgb(38, 82, 122) } else { Color32::from_rgb(40, 48, 57) }); }
                 let mut u = q.left() + 8.; if let Some(c) = x.color { ui.painter().rect_filled(Rect::from_center_size(pos2(u + 5., q.center().y), vec2(10., 10.)), 2., c); u += 18. } let f = FontId::proportional(13.); let n = ui.painter().layout_no_wrap(x.note.clone(), FontId::proportional(12.), DIM); let w = n.size().x; ui.painter().galley(pos2(q.right() - 8. - w, q.center().y - n.size().y / 2.), n, DIM);

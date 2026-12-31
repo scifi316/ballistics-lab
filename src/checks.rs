@@ -54,7 +54,7 @@ fn stages(l: &Library, c: &Config, secs: f64, warm: usize) -> Result<()> {
 }
 /// Particles near the impact as plain numbers, for studying contact: x y z volume v info damage, one column after the other.
 fn dump(s: &Sim, out: &Path, reach: f64) -> Result<()> {
-    let ks = [0, 1, 2, col::VOL, col::J, 4, 5, 6, col::INFO, 32]; let c = ks.iter().map(|&k| s.gpu.take(k, None, s.n)).collect::<Result<Vec<_>>>()?; let hf = if s.s.head.is_some() { s.s.grp.len() as u32 - 1 } else { 999 };
+    let ks = [0, 1, 2, col::VOL, col::J, 4, 5, 6, col::INFO, 32]; let c = ks.iter().map(|&k| s.gpu.take(k, None, s.n)).collect::<Result<Vec<_>>>()?; let hf = if s.s.head.is_some() && std::env::var("HEAD").is_err() { s.s.grp.len() as u32 - 1 } else { 999 };
     let keep: Vec<usize> = (0..s.n).filter(|&i| { let q = c[8][i].to_bits(); (c[0][i] as f64 - s.s.ox).abs() < reach && (c[1][i] as f64 - s.s.oy).abs() < reach && q >> 8 & 255 != hf && q & (col::DEAD | col::WAIT) == 0 }).collect();
     let mut b: Vec<u8> = vec![]; for k in &c { for &i in &keep { b.extend(k[i].to_le_bytes()) } } for &i in &keep { b.extend((i as u32).to_le_bytes()) } std::fs::write(out.with_extension("bin"), b)?;
     let m = serde_json::json!({ "n": keep.len(), "t": s.t, "ox": s.s.ox, "oy": s.s.oy, "symx": s.s.symx, "symy": s.s.symy, "front": s.s.front, "back": s.s.back, "dx": s.s.cfg.dx, "grp": s.s.grp, "mats": s.s.mats.iter().map(|m| m.name()).collect::<Vec<_>>(), "rho": s.s.mats.iter().map(|m| m.get("rho")).collect::<Vec<_>>(), "layers": s.slabs.iter().map(|l| (l.z0, l.z1, &l.mat)).collect::<Vec<_>>() });

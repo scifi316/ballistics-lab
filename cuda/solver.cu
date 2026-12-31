@@ -190,7 +190,15 @@ DEV float3 grad(const Grid& g, const float* gm, int f, int i, int j, int k) {   
 // store of the glue between two layers, -1 if they are not neighbours. Three stores are enough, because glue three layers on is out of reach.
 DEV int pairid(const Grid& g, int a, int b) { const int lo = min(a, b), hi = max(a, b); if (lo < 1 || (g.hf && hi == g.grp[g.hf])) return -1; return hi - lo == 1 ? (lo - 1) % 3 : g.ng == 3 && hi - lo == 2 ? 2 : -1; }
 
-__global__ void k_contact(int n, Grid g, float dt, const int* clist, float4* gv, const float* gm, int bonds, const float* gb, float* gl, int nc) {
+// resistance of soft matter to a small piece pushed through it, at the nodes near its particles
+__global__ void k_tough(int n, Part p, Grid g, const int* cslot, float* gs) {
+    ID; const unsigned q = INF(i); if ((q & (IDLE | FAIL)) || g.fill[(q >> 8) & 255] <= 1) return; const Mat& mt = MT[q & 255]; const float s = 3.5f * (mt.A + .5f * mt.B);      // pressure to open a hole, about 3.5 times the flow stress
+    const Ax x = axis(F(X), g.kx, g.px, g.lx, g.inv), y = axis(F(Y), g.ky, g.py, g.ly, g.inv), z = axis(F(Z), g.kz, g.pz, g.lz, g.inv);
+    for (int a = x.e; a < x.e + 2; a++) for (int b = y.e; b < y.e + 2; b++) for (int c = z.e; c < z.e + 2; c++) {
+        const int m = cslot[((a >> 2) * g.by + (b >> 2)) * g.bz + (c >> 2)] - 1; if (m < 0) continue; float* o = gs + m * 64 + (((a & 3) << 4) | ((b & 3) << 2) | (c & 3)); if (*o < s) atomicMax((int*)o, __float_as_int(s));
+    }
+}
+__global__ void k_contact(int n, Grid g, float dt, const int* clist, float4* gv, const float* gm, int bonds, const float* gb, float* gl, int nc, const float* gs) {
     ID; const int blk = clist[i >> 6], l = i & 63, ii = ((blk / (g.by * g.bz)) << 2) + (l >> 4), j = ((blk / g.bz % g.by) << 2) + ((l >> 2) & 3), k = ((blk % g.bz) << 2) + (l & 3);
     if (ii < 1 || j < 1 || k < 1 || ii > g.nx - 2 || j > g.ny - 2 || k > g.nz - 2) return;
     const float size = g.wx[ii] * g.wy[j] * g.wz[k];
@@ -214,6 +222,16 @@ __global__ void k_contact(int n, Grid g, float dt, const int* clist, float4* gv,
             }
             if (!bonded) {
                 const float fa = gm[na] / size, fb = gm[nb] / size, lim = fmaxf(g.fill[a], g.fill[b]);
+                if (gs && lim > 1 && (g.fill[a] > 1) != (g.fill[b] > 1)) {
+                    // A piece too small to fill a cell never makes contact the usual way. It feels the drag and the strength of the flesh, by its own size.
+                    const bool sa = g.fill[a] > 1; const int f = sa ? b : a; float lump = 0; for (int u = -1; u < 2; u++) for (int v = -1; v < 2; v++) for (int w = -1; w < 2; w++) lump += gm[node(g, f, ii + u, j + v, k + w)];
+                    const float part = clampf(3 - 2 * lump / size, 0, 1), vs = len(rel);
+                    if (part > 0 && vs > 1e-6f) {
+                        const float vol = gm[sa ? nb : na], d = cbrtf(1.91f * fmaxf(lump, 1e-9f)), rc = (sa ? mb : ma) / fmaxf(vol, 1e-12f), rs = (sa ? ma : mb) / fmaxf(gm[sa ? na : nb], 1e-12f);
+                        const float rate = part * fminf(sa ? fa : fb, 1) * (.375f * rs * vs + 1.5f * gs[i] / vs) / (rc * d);      // drag coefficient .5
+                        imp = -(1 - expf(-dt * rate)) * mr * rel; goto apply;
+                    }
+                }
                 if (full < lim) continue;
                 if (fmaxf(fa, fb) > .8f && g.dx * len(fa > fb ? da : db) < .15f * size) { imp = -mr * rel; goto apply; }   // crumbs inside another body go along with it
                 const float want = fminf(.05f * fmaxf(full - fmaxf(1.05f, lim), 0) * g.wz[k] / dt, .1f);        // bodies that overlap already are moved apart, at up to 100 m/s
@@ -434,8 +452,8 @@ struct Buf { void* p = nullptr; size_t cap = 0;
     ~Buf() { if (p) cudaFree(p); held -= cap; } };
 
 struct Solver {
-    int n = 0, live = 0, na = 0, nc = 0, nm = 0, nbond = 0; float dt = 0; Grid g{}; Part p{};
-    Buf cols, spare, key, key2, ord, ord2, where, flag, slot, list, cf, cslot, clist, tmp, gridf, gridi, gv, gm, dv, pc, gb, gl, bi, bs, bp, ids, pack, img, tiny, sq; int nids = 0;
+    bool soft = false; int n = 0, live = 0, na = 0, nc = 0, nm = 0, nbond = 0; float dt = 0; Grid g{}; Part p{};
+    Buf cols, spare, key, key2, ord, ord2, where, flag, slot, list, cf, cslot, clist, tmp, gridf, gridi, gv, gm, dv, pc, gb, gl, gs, bi, bs, bp, ids, pack, img, tiny, sq; int nids = 0;
     float* scratch = nullptr;
 };
 extern "C" const char* bl_error() { return msg; }
@@ -506,6 +524,8 @@ API bl_rebin(Solver* s, int order, float reach, float* vmax, int* active) {
     const size_t m = (size_t)(s->na + 1) * 64; if (s->gv.need(m * 16, 1.25) || s->gm.need(m * 4, 1.25) || s->dv.need(m * 8, 1.25) || s->pc.need(m * 8, 1.25)) return 1;
     TRY(cudaMemset(s->gv.p, 0, m * 16)); TRY(cudaMemset(s->gm.p, 0, m * 4)); TRY(cudaMemset(s->dv.p, 0, m * 8)); TRY(cudaMemset(s->pc.p, 0, m * 8));
     if (s->nbond && s->nc) { const size_t q = (size_t)s->nc * 64 * 3 * 4; if (s->gb.need(q, 1.5) || s->gl.need(q, 1.5)) return 1; }
+    s->soft = false; for (int f = 0; f < g.nf; f++) if (g.fill[f] > 1) s->soft = true;
+    if (s->soft && s->nc) { const size_t q = (size_t)s->nc * 64; if (s->gs.need(q * 4, 1.5)) return 1; TRY(cudaMemset(s->gs.p, 0, q * 4)); RUN(k_tough, s->live, s->p, g, (int*)s->cslot.p, (float*)s->gs.p); }
     RUN(k_repress, s->live, s->p, g, (float2*)s->pc.p); return 0;
 }
 
@@ -519,7 +539,7 @@ API bl_stage(Solver* s, int stage, int full) {
         case FOLD: case UNFOLD: if (g.sx >= 0) RUN(k_fold, g.nf * g.ny * g.nz, g, 0, stage == UNFOLD, gv, gm); if (g.sy >= 0) RUN(k_fold, g.nf * g.nx * g.nz, g, 1, stage == UNFOLD, gv, gm); break;
         case NORMALIZE: RUN(k_normalize, na, g, (int*)s->list.p, gv, gm, pc); if (g.sx >= 0) RUN(k_twin, g.nf * g.ny * g.nz, g, 0, gm); if (g.sy >= 0) RUN(k_twin, g.nf * g.nx * g.nz, g, 1, gm); break;
         case BONDS: if (s->nbond && nc) { RUN(k_zero, 192 * nc, gb); RUN(k_zero, 192 * nc, gl); RUN(k_bond_p2g, s->nbond, s->p, g, (int*)s->where.p, (int*)s->bi.p, (float*)s->bs.p, (int*)s->bp.p, (int*)s->cslot.p, nc, gb); } break;
-        case CONTACT: RUN(k_contact, nc * 64, g, s->dt, (int*)s->clist.p + 1, gv, gm, s->nbond > 0, gb, gl, nc); break;
+        case CONTACT: RUN(k_contact, nc * 64, g, s->dt, (int*)s->clist.p + 1, gv, gm, s->nbond > 0, gb, gl, nc, s->soft ? (float*)s->gs.p : nullptr); break;
         case EDGES: if (g.clamp) RUN(k_edges, na, g, (int*)s->list.p, gv); break;
         case BREAK: if (s->nbond && nc) RUN(k_bond_break, s->nbond, s->p, g, (int*)s->where.p, (int*)s->bi.p, (float*)s->bs.p, (int*)s->bp.p, (int*)s->cslot.p, nc, gl); break;
         case G2P: RUN(k_g2p, nl, s->p, g, s->dt, gv, dv); break;
