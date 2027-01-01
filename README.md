@@ -92,11 +92,13 @@ There is nothing to install. To remove it, delete the folder.
 
 ### New versions
 
-When a new version is out, a blue button next to the name at the top says so. It shows what is new and opens the download page. The app never downloads or replaces anything itself.
+When a new version is out, a blue button next to the name at the top says so. It shows what is new. Nothing is downloaded until you say so.
 
-To update, extract the new zip to a new folder, close the old app, and copy its `data` folder next to the new program. That keeps your runs, settings and materials.
+**Update now** (from 1.4.0 on) does the rest: the app downloads a small file, checks it against the SHA-256 that GitHub gives for it, puts the new program in place and opens again. Runs, settings, materials and examples stay as they are. A running simulation can be paused for it and goes on afterwards, or the update waits until it is done. The program before is kept as `data\update\previous.exe`. If you prefer, the app can also update by itself when you close it, or never go online.
 
-For this the app asks GitHub for the newest release when it starts and twice a day. It sends nothing about you or your runs. As with any web page, GitHub sees your internet address. To turn it off, click the version number at the top and clear **Tell me about new versions**.
+To update an older version, or by hand: extract the new zip to a new folder, close the old app, and copy its `data` folder next to the new program.
+
+For this the app asks GitHub for the newest release when it starts and twice a day. It sends nothing about you or your runs. As with any web page, GitHub sees your internet address. To turn it off, click the version number at the top and set **New versions** to **Never look for updates**.
 
 ## Your first simulation
 
@@ -298,7 +300,7 @@ UHMWPE 4.1 mm: [Bian et al. 2024](https://pmc.ncbi.nlm.nih.gov/articles/PMC11548
 ## Files
 
 `cuda/solver.cu` physics · `src/sim.rs` geometry, grid, stages · `src/record.rs` shot tracking, outcome, recording · `src/state.rs` saved states for going on later · `src/model.rs` settings and bullets · `src/sheet.rs` outlines, tiles, graded grid ·
-`src/app.rs`, `runs.rs`, `film.rs`, `live.rs`, `view.rs`, `pick.rs`, `number.rs`, `draw.rs`, `scene.rs`, `timeline.rs`, `player.rs`, `export.rs` the window · `src/usage.rs` CPU, GPU and memory use · `src/console.rs`, `log.rs` the developer console · `src/update.rs`, `news.rs` the notice about new versions · `src/store.rs` runs and queue · `src/checks.rs` the checks above · `assets` material and bullet library.
+`src/app.rs`, `runs.rs`, `film.rs`, `live.rs`, `view.rs`, `pick.rs`, `number.rs`, `draw.rs`, `scene.rs`, `timeline.rs`, `player.rs`, `export.rs` the window · `src/usage.rs` CPU, GPU and memory use · `src/console.rs`, `log.rs` the developer console · `src/update.rs`, `news.rs` updates · `src/store.rs` runs and queue · `src/checks.rs` the checks above · `assets` material and bullet library.
 
 ## Credits
 

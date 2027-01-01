@@ -19,8 +19,9 @@ const STACKS: [(&str, &[L]); 15] = [
 ];
 fn stack(i: usize) -> Vec<Layer> { STACKS[i].1.iter().map(|l| Layer { mat: l.0.into(), t: l.1, gap: l.2, bond: l.3, tile: l.4.map(|t| Tile { pattern: t.0.into(), size: t.1, gap: t.2, ..Default::default() }) }).collect() }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, serde::Serialize, serde::Deserialize)] #[serde(default)]
 struct Editor { impact: f64, bullet: Bullet, layers: Vec<Layer>, sheet: Sheet, shots: Vec<Shot>, dx: f64, edge: String, standoff: f64, tmax: f64, interval: f64, friction: f64, behind: f64, staged: bool, solid: f64, run: Option<f64>, head: Option<Head>, rev: u32 }
+impl Default for Editor { fn default() -> Self { Editor::blank() } }
 impl Editor {
     fn blank() -> Editor { Editor { impact: 4., bullet: Bullet::default(), layers: vec![], sheet: Sheet::default(), shots: vec![Shot::default()], dx: 0.4, edge: "frame".into(), standoff: 33., tmax: 400., interval: 4., friction: 0.15, behind: 60., staged: true, solid: 0.5, run: None, head: None, rev: 0 } }
     fn armed(&self) -> bool { !self.bullet.name.is_empty() }
@@ -29,7 +30,7 @@ impl Editor {
 /// what the background thread works out: the scene to draw, then particle count and time
 #[derive(Clone, PartialEq)] struct Ask { ed: Editor, cut: Option<(bool, f64)>, spread: bool }
 /// a simulation that is set up but has not been run
-#[derive(Clone)] struct Draft { ed: Editor, name: String, preset: Option<usize>, sel: usize, from: Option<String> }
+#[derive(Clone, serde::Serialize, serde::Deserialize)] struct Draft { ed: Editor, name: String, preset: Option<usize>, sel: usize, from: Option<String> }
 /// from pressing Run until the solid bodies have turned into particles
 struct Launch { t: Instant, seen: Option<Instant>, open: bool }
 #[derive(Default)] struct Looked { body: Option<Arc<Bodies>>, ed: Option<Editor>, length: Option<Result<f64, String>>, plan: Option<Result<Plan, String>>, cells: Vec<u8> }
@@ -42,7 +43,7 @@ const SCAM: Camera = Camera { yaw: 0.7, pitch: 0.45, zoom: 0.95, px: 0., py: 0. 
 pub struct App {
     lib: Library, user: PathBuf, store: Arc<Store>, ed: Editor, sel: usize, name: String, preset: Option<usize>, look: Arc<Mutex<Looked>>, tx: mpsc::Sender<(Ask, Library)>, asked: Option<Ask>, setup: bool, from: Option<String>, drafts: Vec<Draft>, base: Option<Editor>, calm: u8, spread: bool, launch: Option<Launch>, open_k: f32, marks: Vec<Mark>, mkey: (String, usize, bool), tl: Zoom, step: Step, typing: bool, frame_no: u64, changed: Instant, btex: Option<TextureHandle>, bkey: String, matsel: String,
     cur: Option<String>, play: Option<Player>, view: View, cam: Camera, zoom: f32, pan: Vec2, cut: usize, top: bool, cutaway: bool, color: i32, kev: f64, opacity: f64, speed: f64, dialog: Dialog, note: Option<(String, Color32)>, confirm: Option<String>, last: Instant, card: String, painter: Option<Arc<Mutex<draw::Painter>>>, film: Option<Film>, gl: Option<Arc<eframe::glow::Context>>, views: Rect, snap: Option<Snap>, quit: bool, page: Page, usage: Arc<Mutex<Usage>>, console: Console, /// the run on screen has started over: its id, whether it was playing, and whether the newest frame was shown
-    redo: Option<(String, bool, bool)>, up: crate::update::Updates, /// how much longer a finished run goes on
+    redo: Option<(String, bool, bool)>, up: crate::update::Updater, /// how much longer a finished run goes on
     more: f64, /// the head is drawn in 3D
     flesh: bool, /// closing as soon as the running simulation has been saved
     leaving: bool, /// search and order of the list at the side
@@ -105,8 +106,9 @@ impl App {
             { let mut k = lk.lock().unwrap(); k.length = length; k.plan = plan; k.cells = cells; k.ed = Some(a.ed) } ctx.request_repaint(); } });
         crate::log::keep(root.join("data/log.txt")); crate::log::say(crate::log::Level::Info, format!("Ballistics Lab {} started", env!("CARGO_PKG_VERSION"))); match crate::gpu::device() { Ok(d) => crate::log::say(crate::log::Level::Info, format!("Graphics card: {}, {:.1} of {:.1} GB free", d.0, d.1 as f64 / 1.0737e9, d.2 as f64 / 1.0737e9)), Err(e) => crate::log::say(crate::log::Level::Error, format!("No usable graphics card: {e:#}")) } if snap.is_some() && std::env::var_os("BL_POP").is_none() { cc.egui_ctx.set_embed_viewports(true) }
         let name = crate::gpu::device().map(|d| d.0).unwrap_or_default(); let usage = { let (s, c) = (store.clone(), cc.egui_ctx.clone()); usage::watch(name, move || s.solver(), move |on| if on { c.request_repaint() }) }; let card = crate::gpu::device().map(|d| format!("{}, {:.0} GB", d.0, d.2 as f64 / 1.0737e9)).unwrap_or_else(|_| "No NVIDIA card found; simulations need one".into()); let painter = cc.gl.as_ref().and_then(|g| draw::Painter::new(g).map_err(|e| eprintln!("{e}")).ok()).map(|p| Arc::new(Mutex::new(p)));
-        let mut a = App { lib, user, store, ed, sel: 0, name: String::new(), preset: None, look, tx, asked: None, setup: false, from: None, drafts: vec![], base: None, calm: 0, spread: false, launch: None, open_k: 1., marks: vec![], mkey: Default::default(), tl: Zoom::default(), step: Step::Frame, typing: false, frame_no: 0, changed: Instant::now(), btex: None, bkey: String::new(), matsel: "uhmwpe".into(), cur: None, play: None, view: View::Both, cam: CAM, zoom: 1., pan: Vec2::ZERO, cut: 0, top: false, cutaway: true, color: 0, kev: 100., opacity: 30., speed: 80., dialog: Dialog::None, note: None, confirm: None, last: Instant::now(), card, painter, film: None, gl: cc.gl.clone(), views: Rect::NOTHING, snap, quit: false, page: Page::load(&root.join("data/view.json")), usage, console: Console::default(), redo: None, up: crate::update::Updates::new(&root, cc.egui_ctx.clone()), more: 200., flesh: true, leaving: false, seek: Filter::default(), order: 0 };
+        let mut a = App { lib, user, store, ed, sel: 0, name: String::new(), preset: None, look, tx, asked: None, setup: false, from: None, drafts: vec![], base: None, calm: 0, spread: false, launch: None, open_k: 1., marks: vec![], mkey: Default::default(), tl: Zoom::default(), step: Step::Frame, typing: false, frame_no: 0, changed: Instant::now(), btex: None, bkey: String::new(), matsel: "uhmwpe".into(), cur: None, play: None, view: View::Both, cam: CAM, zoom: 1., pan: Vec2::ZERO, cut: 0, top: false, cutaway: true, color: 0, kev: 100., opacity: 30., speed: 80., dialog: Dialog::None, note: None, confirm: None, last: Instant::now(), card, painter, film: None, gl: cc.gl.clone(), views: Rect::NOTHING, snap, quit: false, page: Page::load(&root.join("data/view.json")), usage, console: Console::default(), redo: None, up: crate::update::Updater::new(&root, cc.egui_ctx.clone()), more: 200., flesh: true, leaving: false, seek: Filter::default(), order: 0 };
         let first = a.snap.as_ref().and_then(|s| s.id.clone()).or_else(|| a.store.runs.lock().unwrap().iter().find(|r| r.result.is_some() || r.status == "running").map(|r| r.id.clone())); match first { Some(i) => a.visit(&i), None => a.fresh() } if let Some(p) = &mut a.play { p.playing = false } // nothing moves until the person presses Play
+        a.arrive();
         if let Some(s) = &a.snap { a.view = match s.view.as_str() { "3d" => View::Solid, "section" => View::Section, "xray" => View::Xray, "custom" => View::Custom, _ => View::Both }; a.color = s.color; if s.dialog == "runs" { a.dialog = Dialog::Runs(Default::default()) } else if s.dialog == "material" { a.dialog = Dialog::Material { id: "uhmwpe".into(), m: a.lib.mat("uhmwpe").unwrap().clone(), err: String::new() } } } a
     }
     /// an empty scene; whatever was being set up is kept as a draft
@@ -485,6 +487,7 @@ fn label(k: &str, fibre: bool) -> &str {
 }
 
 impl eframe::App for App {
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) { self.parting() }
     fn raw_input_hook(&mut self, ctx: &Context, raw: &mut RawInput) { // scripted input for testing: goes through the same path as a real mouse and keyboard
         let Some(s) = &mut self.snap else { return }; if s.hold > 0 || s.file.is_some() || s.script.front().is_none_or(|c| c.starts_with("shot ") || c == "free") || self.frame_no < 40 { return } let c = s.script.pop_front().unwrap(); s.hold = 10; let w: Vec<&str> = c.split_whitespace().collect(); let k = ctx.pixels_per_point(); let at = |i: usize| pos2(w[i].parse::<f32>().unwrap() / k, w[i + 1].parse::<f32>().unwrap() / k); let press = |pos: Pos2, pressed: bool, m: Modifiers| egui::Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: m };
         match w[0] { "wait" => s.hold = w[1].parse().unwrap(), "move" => raw.events.push(egui::Event::PointerMoved(at(1))), "down" => { raw.events.push(egui::Event::PointerMoved(at(1))); raw.events.push(press(at(1), true, raw.modifiers)); s.hold = 3 } "up" => raw.events.push(press(at(1), false, raw.modifiers)), "click" => { s.script.push_front(format!("up {} {}", w[1], w[2])); s.script.push_front(format!("down {} {}", w[1], w[2])); s.hold = 2; raw.events.push(egui::Event::PointerMoved(at(1))) }
@@ -515,6 +518,6 @@ impl eframe::App for App {
         if let Some(p) = &mut self.play { let t = ctx.input(|i| i.time); p.tick(t, self.speed); if p.playing { let wait = p.meta.status == "running" && p.at + 1 >= p.meta.frames.len(); ctx.request_repaint_after_secs(if wait { 0.2 } else if self.store.busy() { CALM } else { 0.012 }) } }
         let mut quit = false; if let Some(f) = &self.film { let [w, h] = f.size(); Modal::new(Id::new("film")).show(ctx, |ui| { ui.set_width(340.); ui.label(RichText::new("Saving").heading()); ui.label(dim(f.path.file_name().map_or(String::new(), |n| n.to_string_lossy().to_string()))); let k = f.progress(); ui.add(ProgressBar::new(k).desired_height(8.)); let t = f.started.elapsed().as_secs_f32(); ui.label(dim(format!("{w} × {h} pixels{}", if k > 0.05 && t > 2. { format!(", about {:.0} s left", t / k * (1. - k)) } else { String::new() }))); quit = ui.button("Cancel").clicked() }); }
         if quit { if let Some(f) = self.film.take() { self.film_stop(f) } } self.film_step(ctx);
-        let cur = self.cur.clone(); self.console.show(ctx, &self.store, cur.as_deref()); self.automatic(ctx); self.up.tick(); ctx.request_repaint_after_secs(1.0)
+        let cur = self.cur.clone(); self.console.show(ctx, &self.store, cur.as_deref()); self.automatic(ctx); self.renew(ctx); ctx.request_repaint_after_secs(1.0)
     }
 }

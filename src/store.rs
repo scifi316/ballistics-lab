@@ -43,6 +43,12 @@ impl Store {
     pub fn pause(&self, id: &str) { let n = self.now.lock().unwrap(); if n.cur.as_deref() == Some(id) && n.parent.is_none() { let _ = std::fs::write(self.dir.join(id).join("pause"), ""); about(id, Level::Info, "Pausing"); } }
     /// for closing the window: pauses what is running; waiting runs stay as they are
     pub fn pause_all(&self) -> bool { let c = { let mut n = self.now.lock().unwrap(); n.queue.clear(); if n.parent.is_some() { None } else { n.cur.clone() } }; if let Some(c) = &c { self.pause(c) } c.is_some() }
+    /// a speed search is running; it cannot be paused
+    pub fn hunting(&self) -> bool { self.now.lock().unwrap().parent.is_some() }
+    /// what is being calculated and what waits, in order
+    pub fn waiting(&self) -> Vec<String> { let n = self.now.lock().unwrap(); n.cur.iter().chain(&n.queue).cloned().collect() }
+    /// puts a run back in the queue after an update: from its saved state, or from the start if it has none
+    pub fn go_on(&self, id: &str) -> Result<()> { let d = self.dir.join(id); if d.join(state::FILE).exists() { if crate::player::read_meta(&d).is_ok_and(|m| m.result.is_some()) { return Ok(()) } return self.resume(id, None) } self.config(id).ok_or(anyhow::anyhow!("The run's settings are missing"))?; self.now.lock().unwrap().queue.push_back(id.into()); Ok(()) }
     /// Goes on with a paused run, or with a finished one for `more` microseconds.
     pub fn resume(&self, id: &str, more: Option<f64>) -> Result<()> {
         let d = self.dir.join(id); { let n = self.now.lock().unwrap(); if n.cur.as_deref() == Some(id) || n.queue.iter().any(|q| q == id) { anyhow::bail!("This run is already being calculated") } } if !d.join(state::FILE).exists() { anyhow::bail!("This run has no saved state to go on from") }
