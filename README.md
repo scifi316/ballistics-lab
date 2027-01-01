@@ -74,9 +74,9 @@ Times on an RTX 3090 Ti with nothing else using the card:
 | Example | Grid | Particles | Time | Recording |
 |---|---|---|---|---|
 | .44 Magnum on AR500, 100 mm sheet | 0.4 mm | 0.7 million | 3 s | 53 MB |
-| 7.62 mm through hex tiles, 130 mm sheet | 0.45 mm | 1.9 million | 9 s | 57 MB |
-| 9 mm on UHMWPE, 150 mm sheet | 0.4 mm | 1.9 million | 24 s | 125 MB |
-| Three shots, 160 x 120 mm sheet | 0.7 mm | 3.9 million | 41 s | 282 MB |
+| 7.62 mm through hex tiles, 130 mm sheet | 0.45 mm | 1.9 million | 8 s | 57 MB |
+| 9 mm on UHMWPE, 150 mm sheet | 0.4 mm | 1.9 million | 21 s | 125 MB |
+| Three shots, 160 x 120 mm sheet | 0.7 mm | 3.9 million | 35 s | 282 MB |
 
 To keep runs short on a smaller card: use the Draft or Quick grid, a smaller sheet, and straight-on shots at the center. Those are symmetric, so only a quarter has to be calculated. Games and other heavy programs on the same card can slow a run several times over.
 
@@ -220,7 +220,7 @@ The finished program is `target/release/ballistics-lab.exe`. It needs none of th
 - **Time steps:** a step may not be longer than a pressure wave needs to cross a cell, and that wave is fastest in ceramics. All armor layers and the bullet take the same step, a head usually four times that. Layers with different steps gained energy where they pressed on each other for long, so that was given up.
   Contact between layers is worked out at every short step, so momentum stays exact. The head is not calculated until something comes near it. On an RTX 3090 Ti two 400 µs shots of .50 BMG with a head went from 309 to 138 s and from 216 to 167 s, together with the next point.
 - **One pass per step:** particles read the grid, update their material and write to the next grid in one go, so speeds and gradients never leave the graphics processor. Volume change and pressure are averaged over the particles that shared a cell when they were last sorted.
-  Sums on the grid are whole numbers, two to a 64-bit addition. That takes half the memory operations, and a repeated run gives exactly the same result.
+  Sums on the grid are whole numbers, two to a 64-bit addition. That takes half the memory operations, and a repeated run gives exactly the same result (in 1.3.0 a rare fault could break this).
 - **What limits speed:** on an RTX 3090 Ti a large sheet draws about 437 of 477 W, and the main steps are held back by the card's memory. RT and Tensor cores are not used: the work is scattered memory access
   at full precision, not ray tests or low-precision matrix products. Memory is not short: 12 million particles take about 3 GB.
 - **Sheets, tiles, shots:** neighboring tiles never share a velocity field, so they can part and hit each other. Between shots the panel is damped to rest and loose pieces are removed; damage, dents and heat stay.
@@ -282,7 +282,7 @@ Also checked (`check physics`): momentum is conserved to 0.001 %, the pressure w
 - Materials marked "unconfirmed" use constants quoted from memory; "estimate" means an engineering guess. That covers aramid, glass and carbon fiber, foam, plastics, rubber, wood, bone and many of the alloys. In particular the untuned laminates look weak.
 - Layers thinner than two or three grid cells bend only approximately. Glue strength is approximate.
 - Close calls: speeds can be off by 20 to 25 %, and a shot near the limit can flip with the grid.
-- **The head.** Skin and gelatin are each tuned to one kind of test. There is no skull, the block is flat, and nothing says how a real head would react. Gelatin resists a bullet somewhat too much on coarse grids. Loose bits smaller than a grid cell are slowed by a simple drag and strength rule for their size; no test of bits this small checks it. Versions up to 1.2.1 let them fly through the head untouched.
+- **The head.** Skin and gelatin are each tuned to one kind of test. There is no skull, the block is flat, and nothing says how a real head would react. Gelatin resists a bullet somewhat too much on coarse grids. It also resists more when the time steps are shorter: the steel ball above goes 91 mm deep at the normal step and 80 mm at half of it. The step depends on the armor, so compare depths between different stacks with care. Loose bits smaller than a grid cell are slowed by a simple drag and strength rule for their size; no test of bits this small checks it. Versions up to 1.2.1 let them fly through the head untouched.
 - Room temperature, flat panels, no clay behind.
 
 Each material lists its source and whether it is published, scaled or an estimate (Materials, Edit).
