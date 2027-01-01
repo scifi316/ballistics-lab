@@ -251,6 +251,10 @@ __global__ void k_tough(int n, Part p, Grid g, const int* cslot, float* gs) {
         const int m = cslot[((a >> 2) * g.by + (b >> 2)) * g.bz + (c >> 2)] - 1; if (m < 0) continue; float* o = gs + m * 64 + (((a & 3) << 4) | ((b & 3) << 2) | (c & 3)); if (*o < s) atomicMax((int*)o, __float_as_int(s));
     }
 }
+// how full the fullest cell nearby is with this body
+DEV float peak(const Grid& g, const float* gm, int f, int i, int j, int k) {
+    float p = 0; for (int u = -1; u < 2; u++) for (int v = -1; v < 2; v++) for (int w = -1; w < 2; w++) p = fmaxf(p, gm[node(g, f, i + u, j + v, k + w)] / (g.wx[i + u] * g.wy[j + v] * g.wz[k + w])); return p;
+}
 __global__ void k_contact(int n, Grid g, float dt, const int* clist, float4* gv, const float* gm, int bonds, const float* gb, float* gl, int nc, const float* gs) {
     ID; const int blk = clist[i >> 6], l = i & 63, ii = ((blk / (g.by * g.bz)) << 2) + (l >> 4), j = ((blk / g.bz % g.by) << 2) + ((l >> 2) & 3), k = ((blk % g.bz) << 2) + (l & 3);
     if (ii < 1 || j < 1 || k < 1 || ii > g.nx - 2 || j > g.ny - 2 || k > g.nz - 2) return;
@@ -287,8 +291,12 @@ __global__ void k_contact(int n, Grid g, float dt, const int* clist, float4* gv,
                 }
                 if (lim > 1 && (g.fill[a] > 1) != (g.fill[b] > 1) && full > .75f && full < lim) {
                     // Touching late is right for a solid mass of flesh. A torn film never fills a cell that far and would end up inside the bullet, so it touches like anything else.
-                    const int f = g.fill[a] > 1 ? a : b; float peak = 0; for (int u = -1; u < 2; u++) for (int v = -1; v < 2; v++) for (int w = -1; w < 2; w++) peak = fmaxf(peak, gm[node(g, f, ii + u, j + v, k + w)] / (g.wx[ii + u] * g.wy[j + v] * g.wz[k + w]));
-                    lim = .75f + (lim - .75f) * fminf(peak, 1);
+                    lim = .75f + (lim - .75f) * fminf(peak(g, gm, g.fill[a] > 1 ? a : b, ii, j, k), 1);
+                } else if (lim <= 1 && full < lim) {
+                    // Loose grains never fill a cell either. Next to something solid they touch its face early, so that it pushes them along and does not take them in.
+                    // Among themselves they hit each other as often as grains of their size and number would.
+                    const float pa = peak(g, gm, a, ii, j, k), pb = peak(g, gm, b, ii, j, k), loose = clampf(2 - 2.5f * fminf(pa, pb), 0, 1), both = clampf(2 - 2.5f * fmaxf(pa, pb), 0, 1); lim -= .4f * loose;
+                    if (both > 0 && full < lim) { imp = -(1 - expf(-dt * both * 1.5f * full * len(rel) / (.5f * g.dx))) * mr * rel; goto apply; }
                 }
                 if (full < lim) continue;
                 if (fmaxf(fa, fb) > .8f && g.dx * len(fa > fb ? da : db) < .15f * size) { imp = -mr * rel; goto apply; }   // crumbs inside another body go along with it
