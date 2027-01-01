@@ -73,10 +73,10 @@ Times on an RTX 3090 Ti with nothing else using the card:
 
 | Example | Grid | Particles | Time | Recording |
 |---|---|---|---|---|
-| .44 Magnum on AR500, 100 mm sheet | 0.4 mm | 0.7 million | 3 s | 53 MB |
-| 7.62 mm through hex tiles, 130 mm sheet | 0.45 mm | 1.9 million | 8 s | 57 MB |
-| 9 mm on UHMWPE, 150 mm sheet | 0.4 mm | 1.9 million | 21 s | 125 MB |
-| Three shots, 160 x 120 mm sheet | 0.7 mm | 3.9 million | 35 s | 282 MB |
+| .44 Magnum on AR500, 100 mm sheet | 0.4 mm | 0.7 million | 2 s | 53 MB |
+| 7.62 mm through hex tiles, 130 mm sheet | 0.45 mm | 1.9 million | 6 s | 54 MB |
+| 9 mm on UHMWPE, 150 mm sheet | 0.4 mm | 1.9 million | 17 s | 129 MB |
+| Three shots, 160 x 120 mm sheet | 0.7 mm | 3.9 million | 26 s | 275 MB |
 
 To keep runs short on a smaller card: use the Draft or Quick grid, a smaller sheet, and straight-on shots at the center. Those are symmetric, so only a quarter has to be calculated. Games and other heavy programs on the same card can slow a run several times over.
 
@@ -178,10 +178,10 @@ The top line shows what the solver watches while it calculates: moving energy an
 |---|---|
 | 1. 9 mm FMJ, 398 m/s, on 8 mm UHMWPE | Stopped, 32 mm bulge |
 | 2. .44 Magnum hollow point, 436 m/s, on 1/8 in AR500 | Stopped, 9 mm bulge |
-| 3. 9 mm FMJ, 448 m/s, on 1/8 in mild steel | Went through, 143 m/s left |
+| 3. 9 mm FMJ, 448 m/s, on 1/8 in mild steel | Went through, 122 m/s left |
 | 4. 9 mm FMJ, 398 m/s, at 45° on 1/8 in AR500 | Deflected |
 | 5. Three 9 mm shots on UHMWPE backed with 7075 aluminum | All stopped, 15 to 20 mm bulge |
-| 6. 7.62 mm M80, 847 m/s, on hex alumina tiles and UHMWPE | Went through, 470 m/s left |
+| 6. 7.62 mm M80, 847 m/s, on hex alumina tiles and UHMWPE | Went through, 467 m/s left |
 | 7. Published test: 20 mm steel cylinder, 200 m/s, on 12 mm Weldox 460E | Stopped, though the published limit is 184.5 m/s: at this grid the model puts it at 207 (+12 %) |
 
 The release has them already calculated. In the source code they are settings only (`examples/*/config.json`), which open in the app ready to run.
@@ -230,6 +230,7 @@ The finished program is `target/release/ballistics-lab.exe`. It needs none of th
   The fiber failure strain scales with the square root of cell size, so the result does not depend on the grid.
 - **Ceramics:** Johnson-Holmquist 2, without its bulking term. **Foam:** crush plateau, then lock-up.
 - **Contact:** bullet and layers move on separate grids with friction. Glue lines hold until their strength is passed.
+  Two bodies touch where they fill most of a cell together. Loose grains and torn films never do, so they touch a solid body earlier, and two clouds of grains hit each other as often as grains of their size and number would.
 - **X-ray:** absorption along the line of sight from NIST coefficients at the energy you pick. Lowering "Armor opacity" fades the armor; that part is not physical.
 
 ## Checks against published tests
@@ -277,12 +278,13 @@ Also checked (`check physics`): momentum is conserved to 0.001 %, the pressure w
 - **UHMWPE hit by the .44 Magnum.** All bulge tests are 9 mm or smaller.
 - **Thin titanium.** Version 1.0 made Grade 5 titanium up to 39 % too weak. Since 1.1 it is checked at 6.35 and 14.2 mm, but not on thinner sheet, and finer grids still make it somewhat weaker. Runs calculated with 1.0 keep their old result; run them again.
 - **Stacks of four or more layers from versions up to 1.2.1.** Bullet and layers could sink into each other there, because layers that share a group were given their average density. In four .50 BMG runs the outcome stayed the same and the bulge changed by up to 14 %. Such runs keep their old result; run them again.
+- **Loose pieces from versions up to 1.3.1.** Loose grains could sink into solid plates or pass through each other, and torn skin or gelatin could end up inside the bullet. The published tests came out the same after the fix, but results that depend on loose pieces can move: in one shot with a head the skin was pushed in 12 mm instead of 22 mm. Such runs keep their old result; run them again.
 - **Energy is checked.** Moving energy plus the energy used up may never exceed what the bullets brought in. A run that breaks this rule starts again with shorter steps, and if that does not help it stops with a message.
 - **Carbide cores and armor-piercing bullets.** Weights, speeds and core weights are published, other dimensions are estimated. None of these bullets except the .30-06 M2 AP is compared with a test here.
 - Materials marked "unconfirmed" use constants quoted from memory; "estimate" means an engineering guess. That covers aramid, glass and carbon fiber, foam, plastics, rubber, wood, bone and many of the alloys. In particular the untuned laminates look weak.
 - Layers thinner than two or three grid cells bend only approximately. Glue strength is approximate.
 - Close calls: speeds can be off by 20 to 25 %, and a shot near the limit can flip with the grid.
-- **The head.** Skin and gelatin are each tuned to one kind of test. There is no skull, the block is flat, and nothing says how a real head would react. Gelatin resists a bullet somewhat too much on coarse grids. It also resists more when the time steps are shorter: the steel ball above goes 91 mm deep at the normal step and 80 mm at half of it. The step depends on the armor, so compare depths between different stacks with care. Loose bits smaller than a grid cell are slowed by a simple drag and strength rule for their size; no test of bits this small checks it. Versions up to 1.2.1 let them fly through the head untouched.
+- **The head.** Skin and gelatin are each tuned to one kind of test. There is no skull, the block is flat, and nothing says how a real head would react. Gelatin resists a bullet somewhat too much on coarse grids. It also resists more when the time steps are shorter: the steel ball above goes 90 mm deep at the normal step and 80 mm at half of it. The step depends on the armor, so compare depths between different stacks with care. Loose bits smaller than a grid cell are slowed by a simple drag and strength rule for their size; no test of bits this small checks it. Versions up to 1.2.1 let them fly through the head untouched.
 - Room temperature, flat panels, no clay behind.
 
 Each material lists its source and whether it is published, scaled or an estimate (Materials, Edit).
