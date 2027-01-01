@@ -22,6 +22,7 @@ You can change the bullet, every armor layer and every material.
 - A run manager to compare, sort, filter and delete runs
 - A custom view with up to four panes, such as speed and damage at once, recorded together, and nine backgrounds
 - Total thickness and weight of the armor at a glance, and live CPU, GPU and memory use
+- A developer console in its own window: errors, warnings and info, and the energy balance of the running simulation
 
 **[Download the latest release](https://github.com/scifi316/ballistics-lab/releases/latest)** (Windows, includes seven calculated examples)
 
@@ -72,10 +73,10 @@ Times on an RTX 3090 Ti with nothing else using the card:
 
 | Example | Grid | Particles | Time | Recording |
 |---|---|---|---|---|
-| .44 Magnum on AR500, 100 mm sheet | 0.4 mm | 0.7 million | 4 s | 53 MB |
-| 7.62 mm through hex tiles, 130 mm sheet | 0.45 mm | 1.9 million | 11 s | 57 MB |
-| 9 mm on UHMWPE, 150 mm sheet | 0.4 mm | 1.9 million | 29 s | 125 MB |
-| Three shots, 160 x 120 mm sheet | 0.7 mm | 3.9 million | 42 s | 282 MB |
+| .44 Magnum on AR500, 100 mm sheet | 0.4 mm | 0.7 million | 3 s | 53 MB |
+| 7.62 mm through hex tiles, 130 mm sheet | 0.45 mm | 1.9 million | 9 s | 57 MB |
+| 9 mm on UHMWPE, 150 mm sheet | 0.4 mm | 1.9 million | 24 s | 125 MB |
+| Three shots, 160 x 120 mm sheet | 0.7 mm | 3.9 million | 41 s | 282 MB |
 
 To keep runs short on a smaller card: use the Draft or Quick grid, a smaller sheet, and straight-on shots at the center. Those are symmetric, so only a quarter has to be calculated. Games and other heavy programs on the same card can slow a run several times over.
 
@@ -88,6 +89,14 @@ To keep runs short on a smaller card: use the Draft or Quick grid, a smaller she
 5. Click one of the **Examples** at the bottom of the run list on the right to see what a finished run looks like.
 
 There is nothing to install. To remove it, delete the folder.
+
+### New versions
+
+When a new version is out, a blue button next to the name at the top says so. It shows what is new and opens the download page. The app never downloads or replaces anything itself.
+
+To update, extract the new zip to a new folder, close the old app, and copy its `data` folder next to the new program. That keeps your runs, settings and materials.
+
+For this the app asks GitHub for the newest release when it starts and twice a day. It sends nothing about you or your runs. As with any web page, GitHub sees your internet address. To turn it off, click the version number at the top and clear **Tell me about new versions**.
 
 ## Your first simulation
 
@@ -131,6 +140,7 @@ Scroll on the timeline to zoom, right-drag to move along it, double-click to see
 | Shift, Ctrl, both, with Left or Right | 5, 10 or 50 steps |
 | Up, Down | previous or next event |
 | Home, End | start or end |
+| F12 | open or close the developer console |
 
 In the 3D view, drag to turn, scroll to zoom and right-drag to move.
 
@@ -157,17 +167,22 @@ The bar along the bottom shows if a simulation is working, with CPU and GPU use 
 
 Runs are kept in `data\runs`. The run list shows how much storage each one uses and how long it took to calculate, with the total next to **Runs**.
 
+## Developer console
+
+Press **Console** at the bottom right or F12. It opens as its own window with errors, warnings and info from the app and from every run. Filter by level, search, show one run only, or copy the list. The button turns yellow or red when there is a new warning or error.
+The top line shows what the solver watches while it calculates: moving energy and energy used up as a share of what the bullets brought, the fastest piece, loose pieces that left the calculated space, and how often the run was started over. The graphics card adds these up during its normal work, about every ten steps. Everything is also kept in `data\log.txt`.
+
 ## Examples
 
 | Example | Outcome in the simulation |
 |---|---|
 | 1. 9 mm FMJ, 398 m/s, on 8 mm UHMWPE | Stopped, 32 mm bulge |
-| 2. .44 Magnum hollow point, 436 m/s, on 1/8 in AR500 | Stopped, 9.5 mm bulge |
-| 3. 9 mm FMJ, 448 m/s, on 1/8 in mild steel | Went through, 174 m/s left |
+| 2. .44 Magnum hollow point, 436 m/s, on 1/8 in AR500 | Stopped, 9 mm bulge |
+| 3. 9 mm FMJ, 448 m/s, on 1/8 in mild steel | Went through, 143 m/s left |
 | 4. 9 mm FMJ, 398 m/s, at 45° on 1/8 in AR500 | Deflected |
-| 5. Three 9 mm shots on UHMWPE backed with 7075 aluminum | All stopped, 15 to 21 mm bulge |
-| 6. 7.62 mm M80, 847 m/s, on hex alumina tiles and UHMWPE | Went through, 450 m/s left |
-| 7. Published test: 20 mm steel cylinder, 200 m/s, on 12 mm Weldox 460E | Went through, 70 m/s left; the published limit is 184.5 m/s |
+| 5. Three 9 mm shots on UHMWPE backed with 7075 aluminum | All stopped, 15 to 20 mm bulge |
+| 6. 7.62 mm M80, 847 m/s, on hex alumina tiles and UHMWPE | Went through, 470 m/s left |
+| 7. Published test: 20 mm steel cylinder, 200 m/s, on 12 mm Weldox 460E | Stopped, though the published limit is 184.5 m/s: at this grid the model puts it at 207 (+12 %) |
 
 The release has them already calculated. In the source code they are settings only (`examples/*/config.json`), which open in the app ready to run.
 
@@ -180,7 +195,7 @@ The release has them already calculated. In the source code they are settings on
 | The run is much slower than the estimate | Turn off the head if you don't need it. Close games and other programs using the card. On a laptop, plug it in and make it use the NVIDIA card. |
 | "The simulation went unstable" | It already retried with shorter time steps. Use a finer grid, or check edited material values. |
 | Runs are not saved | Move the folder somewhere you can write to, not `Program Files`. |
-| Anything else | Each run's folder in `data\runs` has a `log.txt`. Please open an issue and attach it with `config.json`. |
+| Anything else | Open the developer console (F12) and look for warnings and errors. Each run's folder in `data\runs` has a `log.txt`. Please open an issue and attach it with `config.json`. |
 
 ## Build it yourself
 
@@ -199,11 +214,11 @@ The finished program is `target/release/ballistics-lab.exe`. It needs none of th
 
 - **Particles:** 3D material point method (MLS-MPM/APIC, quadratic splines), 8 particles per cell. The solver is CUDA C++ (`cuda/solver.cu`), driven from Rust.
   The grid is a pool of small blocks and only places with material have one, so memory follows the armor, not the space around it. Particles are kept in memory in grid order,
-  and neighboring GPU threads add up their shares before one of them writes to the grid. A run that goes unstable repeats itself with shorter time steps.
+  and neighboring GPU threads add up their shares before one of them writes to the grid. A run that goes unstable, or in which energy appears from nowhere, repeats itself with shorter time steps.
 - **Fine detail follows the shot:** cells are finest around the shot being fired and up to 4 times wider far away. Before the next shot the grid moves and the coarse particles there are split.
   On a 160 x 120 mm sheet this gave bulges within 6 % of keeping every impact fine from the start, in about 30 % less time. "Fine grid: around all shots" switches it off.
-- **Time steps:** a step may not be longer than a pressure wave needs to cross a cell, and that wave is fastest in ceramics. So each layer has its own step: ceramics take the shortest, metals and the bullet usually twice that, a head four times.
-  Contact between layers is worked out at every short step, so momentum stays exact. The head is not calculated until something comes near it. On an RTX 3090 Ti two 400 µs shots of .50 BMG with a head went from 309 to 114 s and from 216 to 111 s, together with the next point.
+- **Time steps:** a step may not be longer than a pressure wave needs to cross a cell, and that wave is fastest in ceramics. All armor layers and the bullet take the same step, a head usually four times that. Layers with different steps gained energy where they pressed on each other for long, so that was given up.
+  Contact between layers is worked out at every short step, so momentum stays exact. The head is not calculated until something comes near it. On an RTX 3090 Ti two 400 µs shots of .50 BMG with a head went from 309 to 138 s and from 216 to 167 s, together with the next point.
 - **One pass per step:** particles read the grid, update their material and write to the next grid in one go, so speeds and gradients never leave the graphics processor. Volume change and pressure are averaged over the particles that shared a cell when they were last sorted.
   Sums on the grid are whole numbers, two to a 64-bit addition. That takes half the memory operations, and a repeated run gives exactly the same result.
 - **What limits speed:** on an RTX 3090 Ti a large sheet draws about 437 of 477 W, and the main steps are held back by the card's memory. RT and Tensor cores are not used: the work is scattered memory access
@@ -226,13 +241,13 @@ Speed at which the projectile starts to go through (speed range halved five time
 | 20 mm blunt steel, 12 mm Weldox 460E | 184.5 m/s | 191 (+4 %) | yes, shear band |
 | 36 mm steel disc, 10 mm 7075-T651 | 194 m/s | 207 (+6 %) | yes, shear band |
 | 36 mm steel disc, 5 mm 7075-T651 | 133 m/s | 164 (+23 %) | yes, shear band |
-| .30-06 M2 AP, 14.2 mm titanium Grade 5, at a 0.4 mm grid | 704.5 m/s | 670 (-5 %) | yes, no shear band term |
+| .30-06 M2 AP, 14.2 mm titanium Grade 5, at a 0.4 mm grid | 704.5 m/s | 651 (-8 %) | yes, no shear band term |
 | 14.7 mm blunt titanium rod, 112 g, 6.35 mm titanium Grade 5 | 138 to 185 m/s | 131 | yes, no shear band term |
 | 12.7 mm blunt titanium cylinder, 3.8 mm 2024-T3 | 189 m/s | 206 (+9 %) | no |
 | 9 mm FMJ, 2 mm steel sheet | 332 m/s | 325 (-2 %) | no |
 | 17 gr fragment, 4.1 mm UHMWPE | 565 m/s | 569 (+1 %) | yes, fiber strain |
-| 20 mm fragment, 10 mm UHMWPE | 394 m/s | 408 (+4 %) | yes, fiber strain |
-| 20 mm fragment, 20 mm UHMWPE | 620 m/s | 485 (-22 %) | no |
+| 20 mm fragment, 10 mm UHMWPE | 394 m/s | 419 (+6 %) | yes, fiber strain |
+| 20 mm fragment, 20 mm UHMWPE | 620 m/s | 590 (-5 %) | no |
 
 All at a 0.8 mm grid unless noted. To repeat them, in PowerShell: `& ".\Ballistics Lab.exe" check limit w12,al10,al5,ti6,al38,crs9,pe4,pe10,pe20 0.8 | Out-Host`, and `ti14 0.4`
 The UHMWPE runs have 150 mm of room behind the panel. With less room, the app says "Not settled" when the bulge fills the space while the bullet is still moving fast.
@@ -242,7 +257,7 @@ Back-face bulge of UHMWPE (`check bulge zhu,arl9,arlb 0.8`):
 | Test | Measured | Simulated | Used for tuning |
 |---|---|---|---|
 | 9 mm at 335 m/s, 11 mm thick, 300 mm panel | 14.6 mm at 400 µs | 14.3 mm at 400 µs | yes, ply shear and sliding |
-| 9 mm FMJ at 436 m/s, 10.7 kg/m², 380 mm panel | 16.3 to 17.1 mm | 17.3 mm | no |
+| 9 mm FMJ at 436 m/s, 10.7 kg/m², 380 mm panel | 16.3 to 17.1 mm | 16.9 mm | no |
 | 5.56 mm steel ball at 406 m/s, 254 mm panel | 3.3 mm | 3.3 mm | no |
 
 The ball test does not state its panel weight; the weight of the other panels in that report was assumed.
@@ -281,7 +296,7 @@ UHMWPE 4.1 mm: [Bian et al. 2024](https://pmc.ncbi.nlm.nih.gov/articles/PMC11548
 ## Files
 
 `cuda/solver.cu` physics · `src/sim.rs` geometry, grid, stages · `src/record.rs` shot tracking, outcome, recording · `src/state.rs` saved states for going on later · `src/model.rs` settings and bullets · `src/sheet.rs` outlines, tiles, graded grid ·
-`src/app.rs`, `runs.rs`, `film.rs`, `live.rs`, `view.rs`, `pick.rs`, `number.rs`, `draw.rs`, `scene.rs`, `timeline.rs`, `player.rs`, `export.rs` the window · `src/usage.rs` CPU, GPU and memory use · `src/store.rs` runs and queue · `src/checks.rs` the checks above · `assets` material and bullet library.
+`src/app.rs`, `runs.rs`, `film.rs`, `live.rs`, `view.rs`, `pick.rs`, `number.rs`, `draw.rs`, `scene.rs`, `timeline.rs`, `player.rs`, `export.rs` the window · `src/usage.rs` CPU, GPU and memory use · `src/console.rs`, `log.rs` the developer console · `src/update.rs`, `news.rs` the notice about new versions · `src/store.rs` runs and queue · `src/checks.rs` the checks above · `assets` material and bullet library.
 
 ## Credits
 

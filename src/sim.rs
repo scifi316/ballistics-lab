@@ -216,7 +216,7 @@ impl Sim {
     pub fn every(&self) -> f64 { let v0 = self.s.shots.iter().map(|q| q.v).fold(0.0, f64::max); let v = if self.top > 0.0 { (2.0 * self.top).min(1.2 * v0) } else { 1.2 * v0 }; ((0.9 * self.s.cfg.dx / (v.max(1e-3) * self.dt)).clamp(1.0, 24.0).floor().max(self.unit() as f64) / self.unit() as f64).floor() * self.unit() as f64 }
     /// Checks what the graphics card kept an eye on since the last call: every step counts, so trouble shows up within about ten of them.
     fn look(&mut self) -> Result<()> {
-        if self.steps == self.health.at { return Ok(()) } let w = self.gpu.watch()?; let sym = self.s.sym(); let v0 = self.s.shots.iter().map(|q| q.v).fold(0.0, f64::max); let h = &mut self.health; h.at = self.steps;
+        if self.steps == self.health.at { return Ok(()) } let w = self.gpu.watch()?; let sym = self.s.sym(); let v0 = self.s.shots.iter().map(|q| q.v).fold(0.0, f64::max); let h = &mut self.health; h.at = self.steps; if w.moving == 0 && w.work == 0 { return Ok(()) } // nothing added up yet, as right after going on from a saved state
         h.moving = w.moving as f64 / 1.07374e9 * sym; h.used = w.work as f64 / 1.07374e9 * sym; h.top = w.top as f64 * 1e3; h.lost = w.lost as u64; if h.given <= 0.0 { return Ok(()) } let all = h.moving + h.used; h.low = h.low.min(all);
         let t = self.t; if self.s.cfg.tries == 0 && std::env::var("BL_TRIP").is_ok_and(|v| v.parse().is_ok_and(|v: f64| t > v)) { say(Level::Warning, format!("Test: started over on purpose at {t:.1} µs")); bail!(Unstable) }
         if all > 1.15 * h.given { say(Level::Warning, format!("Energy is out of balance at {t:.1} µs: {all:.0} J, but the bullets brought {:.0} J", h.given)); bail!(Unstable) }

@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! Ballistics Lab: 3D particle simulation of bullets against armor.
-mod app; mod checks; mod draw; mod export; mod gpu; mod live; mod log; mod model; mod number; mod pick; mod player; mod record; mod scene; mod sheet; mod sim; mod state; mod store; mod timeline; mod usage; mod view;
+mod app; mod checks; mod draw; mod export; mod gpu; mod live; mod log; mod model; mod number; mod pick; mod player; mod record; mod scene; mod sheet; mod sim; mod state; mod store; mod timeline; mod update; mod usage; mod view;
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 
@@ -23,6 +23,7 @@ fn window(snap: Option<app::Snap>) -> Result<()> {
 fn main() -> Result<()> {
     let a: Vec<String> = std::env::args().skip(1).collect(); let opt = |k: &str| a.iter().position(|x| x == k).and_then(|i| a.get(i + 1)).cloned();
     match a.first().map(String::as_str) {
+        Some("version") => { println!("{}", update::HERE); Ok(()) }
         Some("check") => checks::main(&a[1..]), Some("run") if a.len() >= 3 => run(Path::new(&a[1]), Path::new(&a[2])),
         Some("picture") => { let n = |k: &str, d: f64| opt(k).and_then(|v| v.parse().ok()).unwrap_or(d); window(Some(app::Snap { out: a[1].clone().into(), id: opt("--run"), view: opt("--view").unwrap_or_default(), at: n("--at", 0.5), wait: 45, video: a.contains(&"--video".into()), size: [n("--w", 1600.) as f32, n("--h", 980.) as f32], color: n("--color", 0.) as i32, dialog: opt("--dialog").unwrap_or_default(), press: opt("--press").unwrap_or_default(), load: opt("--load"), script: opt("--script").map(|s| s.split(';').map(|q| q.trim().to_string()).filter(|q| !q.is_empty()).collect()).unwrap_or_default(), hold: 0, file: None })) }
         _ => window(None),
