@@ -251,9 +251,6 @@ __global__ void k_tough(int n, Part p, Grid g, const int* cslot, float* gs) {
         const int m = cslot[((a >> 2) * g.by + (b >> 2)) * g.bz + (c >> 2)] - 1; if (m < 0) continue; float* o = gs + m * 64 + (((a & 3) << 4) | ((b & 3) << 2) | (c & 3)); if (*o < s) atomicMax((int*)o, __float_as_int(s));
     }
 }
-#ifndef FILM
-#define FILM .5f     // a flesh body that fills no cell nearby further than this is a film
-#endif
 __global__ void k_contact(int n, Grid g, float dt, const int* clist, float4* gv, const float* gm, int bonds, const float* gb, float* gl, int nc, const float* gs) {
     ID; const int blk = clist[i >> 6], l = i & 63, ii = ((blk / (g.by * g.bz)) << 2) + (l >> 4), j = ((blk / g.bz % g.by) << 2) + ((l >> 2) & 3), k = ((blk % g.bz) << 2) + (l & 3);
     if (ii < 1 || j < 1 || k < 1 || ii > g.nx - 2 || j > g.ny - 2 || k > g.nz - 2) return;
@@ -291,7 +288,7 @@ __global__ void k_contact(int n, Grid g, float dt, const int* clist, float4* gv,
                 if (lim > 1 && (g.fill[a] > 1) != (g.fill[b] > 1) && full > .75f && full < lim) {
                     // Touching late is right for a solid mass of flesh. A torn film never fills a cell that far and would end up inside the bullet, so it touches like anything else.
                     const int f = g.fill[a] > 1 ? a : b; float peak = 0; for (int u = -1; u < 2; u++) for (int v = -1; v < 2; v++) for (int w = -1; w < 2; w++) peak = fmaxf(peak, gm[node(g, f, ii + u, j + v, k + w)] / (g.wx[ii + u] * g.wy[j + v] * g.wz[k + w]));
-                    lim = .75f + (lim - .75f) * clampf(peak / FILM, 0, 1);
+                    lim = .75f + (lim - .75f) * fminf(peak, 1);
                 }
                 if (full < lim) continue;
                 if (fmaxf(fa, fb) > .8f && g.dx * len(fa > fb ? da : db) < .15f * size) { imp = -mr * rel; goto apply; }   // crumbs inside another body go along with it
@@ -511,8 +508,8 @@ __global__ void k_pack(int n, Part p, const int* where, const int* ids, Pack k, 
       b[0] = c(sqrtf(F(VX) * F(VX) + F(VY) * F(VY) + F(VZ) * F(VZ)) / k.vtop * (200.f / 255)); b[1] = c(sqrtf(mises(devi(s)) / 2.5f)); b[2] = c(sqrtf(fmaxf(F(EP), 0) / 3));
       b[3] = c((F(T_) - 293) / 1200); b[4] = c(F(D_)); b[5] = c((mean / 2 * 127 + 127) / 255); }
 }
-__global__ void k_xray(int n, Part p, int nm, int w, int h, float x0, float px, int mirror, float xs, int hf, float* img) {
-    ID; const unsigned f = INF(i); if (f & IDLE) return; const int m = hf && (int)((f >> 8) & 255) == hf ? 3 : 1; const float q = F(VOL) * MT[f & 255].rho / (px * px) * .1f / (m * m), l = cbrtf(F(VOL)) / 3;     // mg/mm2 -> g/cm2; the head's larger particles are spread over 3x3 points
+__global__ void k_xray(int n, int off, Part p, int nm, int w, int h, float x0, float px, int mirror, float xs, int hf, float* img) {
+    IDF; const unsigned f = INF(i); if (f & IDLE) return; const int m = hf && (int)((f >> 8) & 255) == hf ? 3 : 1; const float q = F(VOL) * MT[f & 255].rho / (px * px) * .1f / (m * m), l = cbrtf(F(VOL)) / 3;     // mg/mm2 -> g/cm2; the head's larger particles are spread over 3x3 points
     for (int side = 0; side <= mirror; side++) for (int e = 0; e < m * m; e++) {
         const float xx = (side ? xs - F(X) : F(X) - xs) + (e / m - m / 2) * l, u = (xx - x0) / px - .5f, v = (F(Z) + (e % m - m / 2) * l) / px - .5f; const int iu = (int)floorf(u), iv = (int)floorf(v); const float fu = u - iu, fv = v - iv;
         if (iu < 0 || iv < 0 || iu > w - 2 || iv > h - 2) continue;
@@ -520,9 +517,13 @@ __global__ void k_xray(int n, Part p, int nm, int w, int h, float x0, float px, 
     }
 }
 __global__ void k_squash(int n, const float* a, float k, unsigned short* o) { ID; o[i] = (unsigned short)(sqrtf(clampf(a[i] * k, 0, 1)) * 65535); }
-__global__ void k_sums(int n, Part p, int hf, double* out) {      // kinetic energy of bullets, armour and head, then dissipated work of each
-    ID; const unsigned q = INF(i); const int v = (q >> 8) & 255, f = !v ? 0 : v == hf ? 2 : 1; const float w = F(W_); if (w != 0) atomicAdd(out + 3 + f, (double)w);
-    if (!(q & IDLE)) atomicAdd(out + f, (double)(.5f * F(VOL) * MT[q & 255].rho * (F(VX) * F(VX) + F(VY) * F(VY) + F(VZ) * F(VZ))));
+// kinetic energy of bullets, armour and head, then dissipated work of each. Added up within a warp and a block first: millions of threads waiting for the same six numbers take longer than the physics
+__global__ void k_sums(int n, int off, Part p, int hf, double* out) {
+    const int t = off + blockIdx.x * blockDim.x + threadIdx.x, i = min(t, n - 1); double a[6] = {0, 0, 0, 0, 0, 0};
+    if (t < n) { const unsigned q = INF(i); const int v = (q >> 8) & 255, f = !v ? 0 : v == hf ? 2 : 1; a[3 + f] = F(W_); if (!(q & IDLE)) a[f] = .5f * F(VOL) * MT[q & 255].rho * (F(VX) * F(VX) + F(VY) * F(VY) + F(VZ) * F(VZ)); }
+    __shared__ double part[8][6]; const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31;
+    for (int k = 0; k < 6; k++) { for (int o = 16; o; o >>= 1) a[k] += __shfl_down_sync(0xffffffffu, a[k], o); if (lane == 0) part[warp][k] = a[k]; }
+    __syncthreads(); if (threadIdx.x < 6) { double s = 0; for (int w = 0; w < 8; w++) s += part[w][threadIdx.x]; if (s != 0) atomicAdd(out + threadIdx.x, s); }
 }
 __global__ void k_take(int n, const float* col, const int* where, const int* ids, float* out) { ID; out[i] = col[where ? where[ids ? ids[i] : i] : i]; }
 __global__ void k_fire(int n, Part p, int a, int b) { ID; const int k = ((int*)p.c[PID])[i]; if (k >= a && k < b) { INF(i) &= ~WAIT; F(PR) = 0; for (int q = 0; q < 6; q++) p.c[S0 + q][i] = 0; } }
@@ -552,8 +553,9 @@ struct Solver {
     int odd[16]{};      // fields that use the rare columns
     int span = 0; bool ready[16]{};      // nodes in one grid; which fields have scattered already
     int rate[16], ps[16], pe[16], bs[17]; bool laid = false, asleep = true;      // fields: steps per update, first particle and the one after the last, first block. laid: particles are in order, all of them. asleep: nothing has come near the head yet
+    bool drawn = false;      // whether `still` holds the picture of the sleeping head
     bool soft = false; int n = 0, live = 0, na = 0, nc = 0, nm = 0, nbond = 0; float dt = 0; Grid g{}; Part p{};
-    Buf watch, cols, spare, key, key2, ord, ord2, where, flag, slot, list, cf, cslot, clist, tmp, gridf, gridi, gv, gm, pc, gb, gl, gs, bi, bs_, bp, ids, pack, img, tiny, sq; int nids = 0;
+    Buf watch, cols, spare, key, key2, ord, ord2, where, flag, slot, list, cf, cslot, clist, tmp, gridf, gridi, gv, gm, pc, gb, gl, gs, bi, bs_, bp, ids, pack, img, still, tiny, sq; int nids = 0;
     float* scratch[AT_ONCE]{}; unsigned* label = nullptr;       // label: which cell each particle was in when sorted
 };
 extern "C" const char* bl_error() { return msg; }
@@ -566,7 +568,7 @@ API bl_sync() { TRY(cudaDeviceSynchronize()); return 0; }
 API bl_mats(Solver* s, const Mat* m, int n) { s->nm = n; TRY(cudaMemcpyToSymbol(MT, m, n * sizeof(Mat))); return 0; }
 // particles in pid order, NCOL columns of n values
 API bl_particles(Solver* s, int n, const float* const* cols, float dt) {
-    if (s->watch.need(64)) return 1; TRY(cudaMemset(s->watch.p, 0, 64)); s->n = s->live = n; s->laid = false; s->dt = dt; const size_t st = ((size_t)n * 4 + 255) & ~(size_t)255;
+    if (s->watch.need(64)) return 1; TRY(cudaMemset(s->watch.p, 0, 64)); s->n = s->live = n; s->laid = s->drawn = false; s->dt = dt; const size_t st = ((size_t)n * 4 + 255) & ~(size_t)255;
     if (s->cols.need(st * NCOL, 1) || s->spare.need(st * AT_ONCE, 1) || s->key.need(st) || s->key2.need(st) || s->ord.need(st) || s->ord2.need(st) || s->where.need(st)) return 1;
     for (int k = 0; k < NCOL; k++) { s->p.c[k] = (float*)((char*)s->cols.p + st * k); if (cols[k]) TRY(cudaMemcpy(s->p.c[k], cols[k], (size_t)n * 4, cudaMemcpyHostToDevice)); else TRY(cudaMemset(s->p.c[k], 0, (size_t)n * 4)); }
     for (int k = 0; k < AT_ONCE; k++) s->scratch[k] = (float*)((char*)s->spare.p + st * k); { if (s->tiny.need(512)) return 1; int* t = (int*)s->tiny.p; TRY(cudaMemset(t, 0, 64)); RUN(k_rare, n, s->p, t); TRY(cudaMemcpy(s->odd, t, 64, cudaMemcpyDeviceToHost)); } RUN(k_where, n, (int*)s->p.c[PID], (int*)s->where.p); return 0;
@@ -698,19 +700,25 @@ API bl_stage(Solver* s, int stage, int full, int phase) {
 }
 API bl_fire(Solver* s, int a, int b) { s->laid = false; RUN(k_fire, s->n, s->p, a, b); return 0; }
 API bl_settle(Solver* s, float z0, float z1) { RUN(k_settle, s->n, s->p, z0, z1, s->g.hf); return 0; }
-API bl_sums(Solver* s, double* out) { TRY(cudaMemset(s->tiny.p, 0, 64)); RUN(k_sums, s->n, s->p, s->g.hf, (double*)s->tiny.p); TRY(cudaMemcpy(out, s->tiny.p, 48, cudaMemcpyDeviceToHost)); return 0; }
+// A sleeping head has not moved and has used up no energy, and it lies in one piece: `a` up to `b`. Measuring can leave it out.
+static bool rests(const Solver* s, int& a, int& b) { const int f = s->g.hf; if (!f || !s->asleep || !s->laid) { a = b = s->n; return false; } a = s->ps[f]; b = s->pe[f]; return true; }
+API bl_sums(Solver* s, double* out) { int a, b; rests(s, a, b); TRY(cudaMemset(s->tiny.p, 0, 64)); RUNF(k_sums, 0, a, s->p, s->g.hf, (double*)s->tiny.p); RUNF(k_sums, b, s->n, s->p, s->g.hf, (double*)s->tiny.p); TRY(cudaMemcpy(out, s->tiny.p, 48, cudaMemcpyDeviceToHost)); return 0; }
 // one column for chosen particles (ids on the host), or for all of them in pid order when ids is null
 API bl_take(Solver* s, int col, const int* ids, int n, float* out) {
     if (s->pack.need((size_t)n * 12)) return 1; const int* d = nullptr;
     if (ids) { if (s->sq.need((size_t)n * 4)) return 1; TRY(cudaMemcpy(s->sq.p, ids, (size_t)n * 4, cudaMemcpyHostToDevice)); d = (int*)s->sq.p; }
     RUN(k_take, n, s->p.c[col], (int*)s->where.p, d, (float*)s->pack.p); TRY(cudaMemcpy(out, s->pack.p, (size_t)n * 4, cudaMemcpyDeviceToHost)); return 0;
 }
-API bl_record(Solver* s, const int* ids, int n, int images) { s->nids = n; if (s->ids.need((size_t)n * 4) || s->pack.need((size_t)n * 12) || s->img.need((size_t)images * 4) || s->sq.need((size_t)images * 2)) return 1; TRY(cudaMemcpy(s->ids.p, ids, (size_t)n * 4, cudaMemcpyHostToDevice)); return 0; }
+API bl_record(Solver* s, const int* ids, int n, int images) { s->nids = n; s->drawn = false; if (s->ids.need((size_t)n * 4) || s->pack.need((size_t)n * 12) || s->img.need((size_t)images * 4) || s->sq.need((size_t)images * 2)) return 1; TRY(cudaMemcpy(s->ids.p, ids, (size_t)n * 4, cudaMemcpyHostToDevice)); return 0; }
 // packs a frame on the card and starts copying it; `ev` tells when it has arrived
 API bl_frame(Solver* s, const Pack* k, unsigned short* out, int nm, int w, int h, float x0, float px, int mirror, float xs, float scale, unsigned short* xray, void** ev) {
     const int ni = nm * w * h; if (s->pack.need((size_t)s->nids * 12) || s->sq.need((size_t)ni * 2)) return 1;
     RUN(k_pack, s->nids, s->p, (int*)s->where.p, (int*)s->ids.p, *k, (unsigned short*)s->pack.p); TRY(cudaMemcpyAsync(out, s->pack.p, (size_t)s->nids * 12, cudaMemcpyDeviceToHost));
-    TRY(cudaMemsetAsync(s->img.p, 0, (size_t)ni * 4)); RUN(k_xray, s->n, s->p, nm, w, h, x0, px, mirror, xs, s->g.hf, (float*)s->img.p); RUN(k_squash, ni, (float*)s->img.p, scale, (unsigned short*)s->sq.p); TRY(cudaMemcpyAsync(xray, s->sq.p, (size_t)ni * 2, cudaMemcpyDeviceToHost));
+    int a, b; const size_t size = (size_t)ni * 4; if (rests(s, a, b)) {     // the head's picture stays the same while it sleeps
+        if (!s->drawn) { if (s->still.need(size)) return 1; TRY(cudaMemsetAsync(s->still.p, 0, size)); RUNF(k_xray, a, b, s->p, nm, w, h, x0, px, mirror, xs, s->g.hf, (float*)s->still.p); s->drawn = true; }
+        TRY(cudaMemcpyAsync(s->img.p, s->still.p, size, cudaMemcpyDeviceToDevice));
+    } else TRY(cudaMemsetAsync(s->img.p, 0, size));
+    RUNF(k_xray, 0, a, s->p, nm, w, h, x0, px, mirror, xs, s->g.hf, (float*)s->img.p); RUNF(k_xray, b, s->n, s->p, nm, w, h, x0, px, mirror, xs, s->g.hf, (float*)s->img.p); RUN(k_squash, ni, (float*)s->img.p, scale, (unsigned short*)s->sq.p); TRY(cudaMemcpyAsync(xray, s->sq.p, (size_t)ni * 2, cudaMemcpyDeviceToHost));
     cudaEvent_t e; TRY(cudaEventCreate(&e)); TRY(cudaEventRecord(e)); *ev = e; return 0;
 }
 API bl_wait(void* ev) { cudaEvent_t e = (cudaEvent_t)ev; TRY(cudaEventSynchronize(e)); TRY(cudaEventDestroy(e)); return 0; }

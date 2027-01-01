@@ -206,7 +206,7 @@ impl Sim {
         self.gpu.grid(&Grid { k: [kx.clone(), ky.clone(), s.kz.clone()], nf: s.grp.len(), dx: s.cfg.dx, sx: if s.symx { 5 } else { -1 }, sy: if s.symy { 5 } else { -1 }, mu: s.cfg.friction, clamp: match s.cfg.edge.as_str() { "free" => 0, "clamped" => 1, _ => 2 },
             cz1: s.back + 2.0 * s.cfg.dx, hf: if s.head.is_some() { s.grp.len() as i32 - 1 } else { 0 }, mask, grp: s.grp.clone(), fill, rho, bulk, unit, stiff })
     }
-    pub fn fire(&mut self, k: usize) -> Result<()> { let q = &self.s.shots[k]; self.gpu.fire(q.start, q.start + q.n)?; self.left = 0; self.calls = 0; self.top = 0.0; Ok(()) }
+    pub fn fire(&mut self, k: usize) -> Result<()> { let q = &self.s.shots[k]; self.gpu.fire(q.start, q.start + q.n)?; self.left = 0; self.calls = 0; self.top = 0.0; self.health.low = f64::MAX; self.health.shot = self.steps; Ok(()) }
     /// damp the panel to rest, as it would be when a follow-up shot arrives
     pub fn settle(&mut self, us: f64, zmax: f64) -> Result<()> {
         self.gpu.damp(0.25)?; self.step((us / self.dt) as usize)?; self.gpu.damp(0.0)?; self.gpu.settle(self.s.front - 1.5, zmax)?; self.health.low = f64::MAX; self.gpu.affine()?; self.left = 0; Ok(())
@@ -217,7 +217,7 @@ impl Sim {
     /// Checks what the graphics card kept an eye on since the last call: every step counts, so trouble shows up within about ten of them.
     fn look(&mut self) -> Result<()> {
         if self.steps == self.health.at { return Ok(()) } let w = self.gpu.watch()?; let sym = self.s.sym(); let v0 = self.s.shots.iter().map(|q| q.v).fold(0.0, f64::max); let h = &mut self.health; h.at = self.steps; if w.moving == 0 && w.work == 0 { return Ok(()) } // nothing added up yet, as right after going on from a saved state
-        h.moving = w.moving as f64 / 1.07374e9 * sym; h.used = w.work as f64 / 1.07374e9 * sym; h.top = w.top as f64 * 1e3; h.lost = w.lost as u64; if h.given <= 0.0 { return Ok(()) } let all = h.moving + h.used; h.low = h.low.min(all);
+        h.moving = w.moving as f64 / 1.07374e9 * sym; h.used = w.work as f64 / 1.07374e9 * sym; h.top = w.top as f64 * 1e3; h.lost = w.lost as u64; if h.given <= 0.0 { return Ok(()) } let all = h.moving + h.used; if self.steps > h.shot || self.steps == 0 { h.low = h.low.min(all) } // what was added up before a shot does not know its energy yet
         let t = self.t; if self.s.cfg.tries == 0 && std::env::var("BL_TRIP").is_ok_and(|v| v.parse().is_ok_and(|v: f64| t > v)) { say(Level::Warning, format!("Test: started over on purpose at {t:.1} µs")); bail!(Unstable) }
         if all > 1.15 * h.given { say(Level::Warning, format!("Energy is out of balance at {t:.1} µs: {all:.0} J, but the bullets brought {:.0} J", h.given)); bail!(Unstable) }
         if all - h.low > 0.05 * h.given && !h.told.0 { h.told.0 = true; say(Level::Warning, format!("Energy rose by {:.0} J of {:.0} J at {t:.1} µs. Small rises come from springback; the run goes on and stops if it gets worse", all - h.low, h.given)) }
@@ -291,8 +291,8 @@ impl Sim {
 /// Energy in joules and the state of the particles, as the solver last saw them
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)] #[serde(default)]
 pub struct Health { pub moving: f64, pub used: f64, /// what the bullets fired so far brought in
-    pub given: f64, pub top: f64, pub lost: u64, #[serde(skip)] low: f64, #[serde(skip)] at: u64, #[serde(skip)] told: (bool, bool) }
-impl Default for Health { fn default() -> Self { Health { moving: 0.0, used: 0.0, given: 0.0, top: 0.0, lost: 0, low: f64::MAX, at: 0, told: (false, false) } } }
+    pub given: f64, pub top: f64, pub lost: u64, #[serde(skip)] low: f64, #[serde(skip)] at: u64, #[serde(skip)] shot: u64, #[serde(skip)] told: (bool, bool) }
+impl Default for Health { fn default() -> Self { Health { moving: 0.0, used: 0.0, given: 0.0, top: 0.0, lost: 0, low: f64::MAX, at: 0, shot: 0, told: (false, false) } } }
 #[derive(Debug)] pub struct Unstable;
 impl std::fmt::Display for Unstable { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { write!(f, "The simulation went unstable; try a finer grid") } }
 impl std::error::Error for Unstable {}
