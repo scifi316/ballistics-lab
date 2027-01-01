@@ -1,6 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! Ballistics Lab: 3D particle simulation of bullets against armor.
-mod app; mod checks; mod draw; mod export; mod gpu; mod live; mod model; mod number; mod pick; mod player; mod record; mod scene; mod sheet; mod sim; mod state; mod store; mod timeline; mod usage; mod view;
+mod app; mod checks; mod draw; mod export; mod gpu; mod live; mod log; mod model; mod number; mod pick; mod player; mod record; mod scene; mod sheet; mod sim; mod state; mod store; mod timeline; mod usage; mod view;
 use anyhow::Result;
 use std::path::{Path, PathBuf};
 
@@ -12,8 +12,9 @@ fn root() -> PathBuf {
 }
 
 fn run(cfg: &Path, out: &Path) -> Result<()> {
+    log::child();
     let c: model::Config = serde_json::from_slice(&std::fs::read(cfg)?)?; let lib = model::Library::load(&root().join("data/materials_user.json")); let halt = || if out.join("cancel").exists() { record::Ask::Stop } else if out.join("pause").exists() { record::Ask::Pause } else { record::Ask::Go }; let resume = std::env::args().any(|a| a == "--resume");
-    if let Err(e) = if resume { record::resume(&c, &lib, out, &halt) } else { record::simulate_safe(&c, &lib, Some(out), &halt) } { eprintln!("{e:#}"); std::fs::write(out.join("error.txt"), format!("{e:#}"))?; std::process::exit(1) } Ok(())
+    if let Err(e) = if resume { record::resume(&c, &lib, out, &halt) } else { record::simulate_safe(&c, &lib, Some(out), &halt) } { log::say(log::Level::Error, format!("{e:#}")); std::fs::write(out.join("error.txt"), format!("{e:#}"))?; std::process::exit(1) } Ok(())
 }
 fn window(snap: Option<app::Snap>) -> Result<()> {
     let size = snap.as_ref().map_or([1600., 980.], |s| s.size); let o = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_title("Ballistics Lab").with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap()).with_inner_size(size).with_min_inner_size([1360., 780.]), depth_buffer: 24, multisampling: 4, ..Default::default() };

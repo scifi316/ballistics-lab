@@ -1,5 +1,5 @@
 //! Builds particles and grid from the settings and steps the solver.
-use crate::{gpu::{self, col, Gpu, Grid, Mat}, model::*, sheet};
+use crate::{log::{say, Level}, gpu::{self, col, Gpu, Grid, Mat}, model::*, sheet};
 use anyhow::{bail, Result};
 use rayon::prelude::*;
 
@@ -129,7 +129,7 @@ const NS: f64 = 0.45e-9;
 pub struct Sim { pub s: Setup, pub gpu: Gpu, pub n: usize, /// bullet particles come first
     pub nb: usize, pub lat: Lattice, /// armour layers from front to back, then skin and flesh of the head
     pub slabs: Vec<Slab>, /// number of armour layers
-    pub na: usize, pub stage: usize, pub t: f64, pub dt: f64, pub steps: u64, pub blocks: usize, left: i32, calls: u32, bond: (Vec<i32>, Vec<f32>, Vec<i32>), pub armour_mass: f64, pub top: f64, /// short steps per step of each field
+    pub na: usize, pub stage: usize, pub t: f64, pub dt: f64, pub steps: u64, pub blocks: usize, left: i32, calls: u32, bond: (Vec<i32>, Vec<f32>, Vec<i32>), pub armour_mass: f64, pub top: f64, pub health: Health, /// short steps per step of each field
     pub rate: Vec<i32>, pub time: Option<[f64; 11]> }
 
 /// see `Sim::geometry`
@@ -176,7 +176,7 @@ impl Sim {
         let n = c[0].len(); if n > i32::MAX as usize / 4 { bail!("Too many particles") }
         for k in [col::J, col::B0, col::B0 + 1, col::B0 + 2, col::A10, col::A20 + 1] { c[k] = vec![1.0; n] } c[col::T] = vec![293.0; n]; for i in 0..3 { c[col::VX + i].resize(n, 0.0) }
         c[col::AUX] = c[col::INFO].iter().map(|q| (s.mats[(q.to_bits() & 255) as usize].kind() == "foam") as u8 as f32).collect(); c[col::PID] = (0..n).map(|i| f32::from_bits(i as u32)).collect();
-        let gpu = Gpu::new(); let (dt, nf) = (s.dt, s.grp.len()); let mut o = Sim { s, gpu, n, nb, lat, slabs, na, stage: 0, t: 0.0, dt, steps: 0, blocks: 0, left: 0, calls: 0, bond, armour_mass, time: None, top: 0.0, rate: vec![1; nf] }; o.pace(&c[col::INFO]);
+        let gpu = Gpu::new(); let (dt, nf) = (s.dt, s.grp.len()); let mut o = Sim { s, gpu, n, nb, lat, slabs, na, stage: 0, t: 0.0, dt, steps: 0, blocks: 0, left: 0, calls: 0, bond, armour_mass, time: None, top: 0.0, health: Health::default(), rate: vec![1; nf] }; o.pace(&c[col::INFO]);
         o.gpu.mats(&o.s.mats.iter().map(Mat::new).collect::<Vec<_>>())?; o.send_grid()?; o.upload(&c)?; Ok(o)
     }
     /// materials of each velocity field
@@ -209,17 +209,26 @@ impl Sim {
     pub fn fire(&mut self, k: usize) -> Result<()> { let q = &self.s.shots[k]; self.gpu.fire(q.start, q.start + q.n)?; self.left = 0; self.calls = 0; self.top = 0.0; Ok(()) }
     /// damp the panel to rest, as it would be when a follow-up shot arrives
     pub fn settle(&mut self, us: f64, zmax: f64) -> Result<()> {
-        self.gpu.damp(0.25)?; self.step((us / self.dt) as usize)?; self.gpu.damp(0.0)?; self.gpu.settle(self.s.front - 1.5, zmax)?; self.gpu.affine()?; self.left = 0; Ok(())
+        self.gpu.damp(0.25)?; self.step((us / self.dt) as usize)?; self.gpu.damp(0.0)?; self.gpu.settle(self.s.front - 1.5, zmax)?; self.health.low = f64::MAX; self.gpu.affine()?; self.left = 0; Ok(())
     }
     /// Steps until the next look at where the particles are. Nobody may leave the room kept free around it: one cell, which allows for a particle at rest that is
     /// struck by the bullet, and more for those that are faster already.
     pub fn every(&self) -> f64 { let v0 = self.s.shots.iter().map(|q| q.v).fold(0.0, f64::max); let v = if self.top > 0.0 { (2.0 * self.top).min(1.2 * v0) } else { 1.2 * v0 }; ((0.9 * self.s.cfg.dx / (v.max(1e-3) * self.dt)).clamp(1.0, 24.0).floor().max(self.unit() as f64) / self.unit() as f64).floor() * self.unit() as f64 }
+    /// Checks what the graphics card kept an eye on since the last call: every step counts, so trouble shows up within about ten of them.
+    fn look(&mut self) -> Result<()> {
+        if self.steps == self.health.at { return Ok(()) } let w = self.gpu.watch()?; let sym = self.s.sym(); let v0 = self.s.shots.iter().map(|q| q.v).fold(0.0, f64::max); let h = &mut self.health; h.at = self.steps;
+        h.moving = w.moving as f64 / 1.07374e9 * sym; h.used = w.work as f64 / 1.07374e9 * sym; h.top = w.top as f64 * 1e3; h.lost = w.lost as u64; if h.given <= 0.0 { return Ok(()) } let all = h.moving + h.used; h.low = h.low.min(all);
+        let t = self.t; if self.s.cfg.tries == 0 && std::env::var("BL_TRIP").is_ok_and(|v| v.parse().is_ok_and(|v: f64| t > v)) { say(Level::Warning, format!("Test: started over on purpose at {t:.1} µs")); bail!(Unstable) }
+        if all > 1.15 * h.given { say(Level::Warning, format!("Energy is out of balance at {t:.1} µs: {all:.0} J, but the bullets brought {:.0} J", h.given)); bail!(Unstable) }
+        if all - h.low > 0.05 * h.given && !h.told.0 { h.told.0 = true; say(Level::Warning, format!("Energy rose by {:.0} J of {:.0} J at {t:.1} µs. Small rises come from springback; the run goes on and stops if it gets worse", all - h.low, h.given)) }
+        if h.top > 6e3 * v0 && h.top > 6000.0 && !h.told.1 { h.told.1 = true; say(Level::Warning, format!("A loose piece moves at {:.0} m/s at {t:.1} µs, much faster than the bullet came in", h.top)) } Ok(())
+    }
     pub fn step(&mut self, k: usize) -> Result<()> {
         let unit = self.unit(); let k = k.div_ceil(unit) * unit;
         for q in 0..k {
             if self.left <= 0 {
                 let t = std::time::Instant::now(); let k = self.every(); let order = self.calls == 0 || self.calls >= tidy(); if order { self.calls = 0 } let (v, b) = self.gpu.rebin(order, 2.0 * k * self.dt)?; self.left = k as i32; self.blocks = b; self.top = v as f64; if let Some(p) = &mut self.time { self.gpu.sync()?; p[10] += t.elapsed().as_secs_f64() }
-                if !v.is_finite() { eprintln!("speed not finite at {}", self.t); bail!(Unstable) }
+                if !v.is_finite() { say(Level::Warning, format!("A particle speed is no longer a number at {:.1} µs", self.t)); bail!(Unstable) } self.look()?;
             }
             self.left -= 1; self.calls += 1; let full = self.left == 0 || q == k - 1;
             for i in 0..gpu::STAGES.len() { let t = std::time::Instant::now(); self.gpu.stage(i, full, q % unit)?; if let Some(p) = &mut self.time { self.gpu.sync()?; p[i] += t.elapsed().as_secs_f64() } }
@@ -279,6 +288,11 @@ impl Sim {
     }
 }
 
+/// Energy in joules and the state of the particles, as the solver last saw them
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)] #[serde(default)]
+pub struct Health { pub moving: f64, pub used: f64, /// what the bullets fired so far brought in
+    pub given: f64, pub top: f64, pub lost: u64, #[serde(skip)] low: f64, #[serde(skip)] at: u64, #[serde(skip)] told: (bool, bool) }
+impl Default for Health { fn default() -> Self { Health { moving: 0.0, used: 0.0, given: 0.0, top: 0.0, lost: 0, low: f64::MAX, at: 0, told: (false, false) } } }
 #[derive(Debug)] pub struct Unstable;
 impl std::fmt::Display for Unstable { fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result { write!(f, "The simulation went unstable; try a finer grid") } }
 impl std::error::Error for Unstable {}

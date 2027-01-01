@@ -1,5 +1,5 @@
 //! Runs on disk, the queue, and the speed search. Every run is calculated in its own process, so a crash cannot take the window down.
-use crate::{model::*, record::*, state};
+use crate::{log::{self, about, Level}, model::*, record::*, state};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::{collections::{HashMap, VecDeque}, path::{Path, PathBuf}, process::{Child, Command}, sync::{Arc, Mutex}, time::{Duration, SystemTime}};
@@ -14,7 +14,7 @@ pub struct Summary { pub example: bool, pub id: String, pub name: String, pub se
     pub thick: f64, /// most memory the calculation held, and memory of its data on the card
     pub ram: u64, pub vram: u64, /// size of the state it can go on from, 0 = none
     pub state: u64, /// simulated time, us
-    pub t: f64 }
+    pub t: f64, pub tries: u32, pub health: crate::sim::Health }
 /// states of finished runs are kept up to this size in total, the newest first
 const KEEP: u64 = 15 << 30;
 
@@ -37,10 +37,10 @@ impl Store {
     pub fn at(&self, id: &str) -> PathBuf { let d = self.dir.join(id); if d.exists() { d } else { self.examples.join(id) } }
     pub fn attach(&self, c: egui::Context) { *self.wake.lock().unwrap() = Some(c) }
     pub fn config(&self, id: &str) -> Option<Config> { if let Some(c) = self.cfgs.lock().unwrap().get(id) { return Some(c.clone()) } let c: Config = json(&self.at(id).join("config.json"))?; self.cfgs.lock().unwrap().insert(id.into(), c.clone()); Some(c) }
-    pub fn add(&self, cfg: &Config) -> Result<String> { let id = self.create(cfg.clone())?; self.runs.lock().unwrap().insert(0, Summary { id: id.clone(), name: cfg.name.clone(), search: cfg.kind == "limit", created: now(), status: "queued".into(), standoff: cfg.standoff, dx: cfg.dx, thick: thick(&cfg.layers), ..Default::default() }); self.now.lock().unwrap().queue.push_back(id.clone()); Ok(id) }
+    pub fn add(&self, cfg: &Config) -> Result<String> { let id = self.create(cfg.clone())?; self.runs.lock().unwrap().insert(0, Summary { id: id.clone(), name: cfg.name.clone(), search: cfg.kind == "limit", created: now(), status: "queued".into(), standoff: cfg.standoff, dx: cfg.dx, thick: thick(&cfg.layers), ..Default::default() }); self.now.lock().unwrap().queue.push_back(id.clone()); about(&id, Level::Info, format!("Added to the queue: {}", cfg.name)); Ok(id) }
     fn create(&self, mut cfg: Config) -> Result<String> { let mut n = (now() * 1e6) as u64; let id = loop { let id = format!("{:010x}", (n ^ (n >> 13)).wrapping_mul(0x9E3779B97F4A7C15) >> 24 & 0xff_ffff_ffff); if !self.dir.join(&id).exists() { break id } n += 1 }; let d = self.dir.join(&id); std::fs::create_dir_all(&d)?; cfg.created = now(); std::fs::write(d.join("config.json"), serde_json::to_vec(&cfg)?)?; Ok(id) }
     /// saves the running simulation and stops calculating it; it can go on later
-    pub fn pause(&self, id: &str) { let n = self.now.lock().unwrap(); if n.cur.as_deref() == Some(id) && n.parent.is_none() { let _ = std::fs::write(self.dir.join(id).join("pause"), ""); } }
+    pub fn pause(&self, id: &str) { let n = self.now.lock().unwrap(); if n.cur.as_deref() == Some(id) && n.parent.is_none() { let _ = std::fs::write(self.dir.join(id).join("pause"), ""); about(id, Level::Info, "Pausing"); } }
     /// for closing the window: pauses what is running; waiting runs stay as they are
     pub fn pause_all(&self) -> bool { let c = { let mut n = self.now.lock().unwrap(); n.queue.clear(); if n.parent.is_some() { None } else { n.cur.clone() } }; if let Some(c) = &c { self.pause(c) } c.is_some() }
     /// Goes on with a paused run, or with a finished one for `more` microseconds.
@@ -49,15 +49,15 @@ impl Store {
         let mut m = crate::player::read_meta(&d)?; let mut c = self.config(id).ok_or(anyhow::anyhow!("The run's settings are missing"))?;
         if let (Some(more), Some(r)) = (more, &m.result) { let (end, t0) = (m.frames.last().map_or(0.0, |f| f.t), r.shots.last().and_then(|s| s.t0).unwrap_or(0.0)); if end - t0 + more > LONGEST { anyhow::bail!("A run can be at most {LONGEST:.0} µs long") } c.run = Some(((end - t0 + more) * 10.0).round() / 10.0); std::fs::write(d.join("config.json"), serde_json::to_vec(&c)?)?; self.cfgs.lock().unwrap().insert(id.into(), c); }
         m.status = "paused".into(); m.result = None; std::fs::write(d.join("meta.tmp"), serde_json::to_vec(&m)?)?; std::fs::rename(d.join("meta.tmp"), d.join("meta.json"))?; for f in ["pause", "cancel", "error.txt"] { let _ = std::fs::remove_file(d.join(f)); }
-        self.now.lock().unwrap().queue.push_back(id.into()); if let Some(r) = self.runs.lock().unwrap().iter_mut().find(|r| r.id == id) { r.status = "queued".into(); r.result = None } Ok(())
+        self.now.lock().unwrap().queue.push_back(id.into()); if let Some(r) = self.runs.lock().unwrap().iter_mut().find(|r| r.id == id) { r.status = "queued".into(); r.result = None } about(id, Level::Info, "Continuing"); Ok(())
     }
     /// frees the space of the oldest saved states; those of paused runs always stay
     fn trim(&self) { let mut sum = 0; for r in self.runs.lock().unwrap().iter().filter(|r| r.state > 0 && r.status == "done") { sum += r.state; if sum > KEEP { self.forget(&r.id) } } }
     pub fn forget(&self, id: &str) { let _ = std::fs::remove_file(self.dir.join(id).join(state::FILE)); self.sizes.lock().unwrap().remove(id); }
     pub fn busy(&self) -> bool { let n = self.now.lock().unwrap(); n.cur.is_some() || !n.queue.is_empty() }
-    pub fn cancel(&self, id: &str) { let mut n = self.now.lock().unwrap(); let _ = std::fs::write(self.dir.join(id).join("cancel"), ""); if n.parent.as_deref() == Some(id) { if let Some(c) = &n.cur { let _ = std::fs::write(self.dir.join(c).join("cancel"), ""); } } n.queue.retain(|q| q != id) }
+    pub fn cancel(&self, id: &str) { about(id, Level::Info, "Stopping"); let mut n = self.now.lock().unwrap(); let _ = std::fs::write(self.dir.join(id).join("cancel"), ""); if n.parent.as_deref() == Some(id) { if let Some(c) = &n.cur { let _ = std::fs::write(self.dir.join(c).join("cancel"), ""); } } n.queue.retain(|q| q != id) }
     pub fn stop_all(&self) { let mut n = self.now.lock().unwrap(); n.queue.clear(); if let Some(c) = &mut n.child { let _ = c.kill(); } }
-    pub fn delete(&self, id: &str) -> Result<()> { { let n = self.now.lock().unwrap(); if n.cur.as_deref() == Some(id) || n.queue.iter().any(|q| q == id) { anyhow::bail!("Stop this run first") } } if id.len() != 10 || !id.bytes().all(|b| b.is_ascii_hexdigit()) { anyhow::bail!("Unknown run") } std::fs::remove_dir_all(self.dir.join(id))?; self.cfgs.lock().unwrap().remove(id); self.cache.lock().unwrap().remove(id); self.runs.lock().unwrap().retain(|r| r.id != id); Ok(()) }
+    pub fn delete(&self, id: &str) -> Result<()> { { let n = self.now.lock().unwrap(); if n.cur.as_deref() == Some(id) || n.queue.iter().any(|q| q == id) { anyhow::bail!("Stop this run first") } } if id.len() != 10 || !id.bytes().all(|b| b.is_ascii_hexdigit()) { anyhow::bail!("Unknown run") } if let Err(e) = std::fs::remove_dir_all(self.dir.join(id)) { about(id, Level::Error, format!("Could not delete the run: {e}")); return Err(e.into()) } about(id, Level::Info, "Deleted"); self.cfgs.lock().unwrap().remove(id); self.cache.lock().unwrap().remove(id); self.runs.lock().unwrap().retain(|r| r.id != id); Ok(()) }
 
     fn execute(&self, id: &str, parent: Option<&str>) -> Option<Outcome> {
         let d = self.dir.join(id); if d.join("cancel").exists() { return None }
@@ -65,10 +65,13 @@ impl Store {
             let log = std::fs::File::create(d.join("log.txt"))?; let mut c = Command::new(std::env::current_exe()?); c.arg("run").arg(d.join("config.json")).arg(&d).args(d.join(state::FILE).exists().then_some("--resume")).stdout(log.try_clone()?).stderr(log);
             #[cfg(windows)] { use std::os::windows::process::CommandExt; c.creation_flags(0x0800_0000); }
             { let mut n = self.now.lock().unwrap(); n.child = Some(c.spawn()?); n.cur = Some(id.into()); n.parent = parent.map(Into::into); }
-            loop { std::thread::sleep(Duration::from_millis(60)); let mut n = self.now.lock().unwrap(); if let Some(s) = n.child.as_mut().unwrap().try_wait()? { return Ok(s.success()) } }
+            let mut read = 0; // hand on what the calculation says, line by line
+            let mut hear = |all: bool| { use std::io::{Read, Seek}; let Ok(mut f) = std::fs::File::open(d.join("log.txt")) else { return }; if f.seek(std::io::SeekFrom::Start(read)).is_err() { return } let mut b = vec![]; if f.read_to_end(&mut b).is_err() { return } let n = if all { b.len() } else { b.iter().rposition(|c| *c == b'\n').map_or(0, |i| i + 1) }; read += n as u64; let t = String::from_utf8_lossy(&b[..n]); for l in t.lines() { log::line(id, l) } if n > 0 { if let Some(c) = &*self.wake.lock().unwrap() { c.request_repaint() } } };
+            loop { std::thread::sleep(Duration::from_millis(60)); hear(false); let end = { let mut n = self.now.lock().unwrap(); n.child.as_mut().unwrap().try_wait()? }; if let Some(s) = end { hear(true); return Ok(s.success()) } }
         };
         let r = run(); { let mut n = self.now.lock().unwrap(); n.child = None; n.cur = None; n.parent = None; } let _ = std::fs::remove_file(d.join("pause"));
-        if !matches!(r, Ok(true)) && !d.join("error.txt").exists() { let _ = std::fs::write(d.join("error.txt"), "The calculation stopped unexpectedly. See log.txt in the run's folder."); }
+        if let Err(e) = &r { about(id, Level::Error, format!("The calculation could not start: {e:#}")) }
+        if !matches!(r, Ok(true)) && !d.join("error.txt").exists() { about(id, Level::Error, "The calculation stopped unexpectedly"); let _ = std::fs::write(d.join("error.txt"), "The calculation stopped unexpectedly. See log.txt in the run's folder."); }
         json::<Meta>(&d.join("meta.json")).and_then(|m| m.result)
     }
     /// Halves a speed range until it knows where shot 1 starts to go through.
@@ -85,7 +88,7 @@ impl Store {
         }
         l.status = "done".into(); l.limit = Some((lo + hi) / 2.0); l.spread = Some((hi - lo) / 2.0); Ok(put(&l)?)
     }
-    fn work(&self) { loop { let id = self.now.lock().unwrap().queue.pop_front(); let Some(id) = id else { std::thread::sleep(Duration::from_millis(100)); continue }; let Some(c) = self.config(&id) else { continue }; let r = if c.kind == "limit" { self.now.lock().unwrap().parent = Some(id.clone()); self.search(&id, &c) } else { self.execute(&id, None); Ok(()) }; if let Err(e) = r { let _ = std::fs::write(self.dir.join(&id).join("error.txt"), e.to_string()); } self.scan(); self.trim(); } }
+    fn work(&self) { loop { let id = self.now.lock().unwrap().queue.pop_front(); let Some(id) = id else { std::thread::sleep(Duration::from_millis(100)); continue }; let Some(c) = self.config(&id) else { continue }; let r = if c.kind == "limit" { self.now.lock().unwrap().parent = Some(id.clone()); self.search(&id, &c) } else { self.execute(&id, None); Ok(()) }; if let Err(e) = r { about(&id, Level::Error, e.to_string()); let _ = std::fs::write(self.dir.join(&id).join("error.txt"), e.to_string()); } self.scan(); self.trim(); } }
 
     /// Re-reads what changed; true if anything did.
     fn scan(&self) -> bool {
@@ -99,7 +102,7 @@ impl Store {
             let bytes = { let mut z = self.sizes.lock().unwrap(); match z.get(&id) { Some(q) if q.0 == tm && cur.as_deref() != Some(&id) => q.1, _ => { let n = std::fs::read_dir(&d).into_iter().flatten().flatten().filter_map(|f| f.metadata().ok()).filter(|m| m.is_file()).map(|m| m.len()).sum(); z.insert(id.clone(), (tm, n)); n } } };
             let limit: Option<Limit> = if c.kind == "limit" { json(&d.join("limit.json")) } else { None }; let error = std::fs::read_to_string(d.join("error.txt")).ok(); let live = cur.as_deref() == Some(&id) || par.as_deref() == Some(&id); let done = m.as_ref().is_some_and(|m| m.result.is_some());
             let state = std::fs::metadata(d.join(state::FILE)).map_or(0, |m| m.len()); let st = if example && !done { "example" } else if error.is_some() { "error" } else if queue.contains(&id) { "queued" } else if live { "running" } else if done { "done" } else if state > 0 { "paused" } else if d.join("cancel").exists() { "cancelled" } else if let Some(l) = &limit { if l.status == "running" { "interrupted" } else { &l.status } } else { "interrupted" }.to_string();
-            let m = m.unwrap_or_default(); out.push(Summary { bytes, example, id, name: c.name.clone(), search: c.kind == "limit", parent: c.parent.clone(), created: c.created, status: st, progress: m.progress, result: m.result, limit, error, frames: m.n, areal: m.areal, weight: m.weight, wall: m.wall, standoff: c.standoff, dx: c.dx, thick: thick(&c.layers), ram: m.ram, vram: m.vram, state, t: m.xs });
+            let m = m.unwrap_or_default(); out.push(Summary { bytes, example, id, name: c.name.clone(), search: c.kind == "limit", parent: c.parent.clone(), created: c.created, status: st, progress: m.progress, result: m.result, limit, error, frames: m.n, areal: m.areal, weight: m.weight, wall: m.wall, standoff: c.standoff, dx: c.dx, thick: thick(&c.layers), ram: m.ram, vram: m.vram, state, t: m.xs, tries: m.tries, health: m.health });
         }
         // a speed search takes the room and time of all its shots
         for i in 0..out.len() { if out[i].search { let id = out[i].id.clone(); let (b, w) = out.iter().filter(|q| q.parent.as_deref() == Some(&id)).fold((0, 0.0), |a, q| (a.0 + q.bytes, a.1 + q.wall)); out[i].bytes += b; out[i].wall = w } }

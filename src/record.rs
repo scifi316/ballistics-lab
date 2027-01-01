@@ -1,5 +1,5 @@
 //! Runs one simulation: fires the shots, follows bullet and bulge, decides the outcome and writes the recording.
-use crate::{gpu::{col, Event, Pack, Pinned}, model::*, sim::*, state::{self, Notes, State}};
+use crate::{log::{say, Level}, gpu::{col, Event, Pack, Pinned}, model::*, sim::*, state::{self, Notes, State}};
 use anyhow::{bail, Result};
 use serde::{Deserialize, Serialize};
 use std::{path::{Path, PathBuf}, sync::{atomic::{AtomicBool, Ordering::SeqCst}, mpsc, Arc, Mutex}, time::Instant};
@@ -38,7 +38,8 @@ pub struct Meta {
     #[serde(rename = "bulletLength")] pub bullet_length: f64, #[serde(rename = "bulletD")] pub bullet_d: f64, pub sheet: Sheet, #[serde(deserialize_with = "half")] pub half: Option<Vec<f64>>, pub shots: Vec<ShotMeta>, pub xray: Xray, pub particles: usize, pub cells: usize, pub dt: f64, pub frames: Vec<Frame>, pub panel: f64,
     pub standoff: f64, pub areal: f64, pub weight: f64, pub wall: f64, pub progress: f64, pub v0: f64, pub result: Option<Outcome>, /// recorded particles in each stage
     pub stages: Vec<usize>, /// most memory this process held, and memory of its data on the card, bytes
-    pub ram: u64, pub vram: u64, #[serde(skip_serializing_if = "Option::is_none")] pub head: Option<HeadMeta>,
+    pub ram: u64, pub vram: u64, /// how often the run was started over, and what the solver saw last
+    pub tries: u32, pub health: Health, #[serde(skip_serializing_if = "Option::is_none")] pub head: Option<HeadMeta>,
 }
 
 /// The first version stored true here when only half the scene was mirrored, false for a quarter.
@@ -182,14 +183,15 @@ pub fn simulate(cfg: &Config, lib: &Library, out: Option<&Path>, stop: &dyn Fn()
         shots: s.shots.iter().zip(&cfg.shots).map(|(q, c)| ShotMeta { x: q.x, y: q.y, angle: c.angle, dir: c.dir, v: q.v * 1e3, d: q.d.to_vec(), dia: q.b.d }).collect(), xray: Xray { w: iw, h: ih, nm, px, x0: rx0 }, dt: sim.dt, panel: 2.0 * s.half.0.max(s.half.1), standoff: cfg.standoff,
         areal: s.layers.iter().map(|l| l.t * s.mats[s.order.iter().position(|o| o.0 == 'a' && o.1 == l.mat).unwrap()].get("rho")).sum(), weight: sim.armour_mass * sym / 1000.0, v0: vtop * 1e3, head: s.head.zip(cfg.head.as_ref()).map(|(z, h)| HeadMeta { z: z.0, depth: h.depth, skin: h.skin }), ..Default::default() };
     let (mut fired, mut esum, mut before) = (0, 0.0, 0.0); if let Some(o) = old { fired = o.fired; esum = o.esum; close = o.close; before = o.meta.wall; meta = Meta { status: "running".into(), result: None, ..o.meta }; tracks = o.tracks; for t in &mut tracks { if t.timeout { t.timeout = false; t.verdict = None } } } for t in &mut tracks { t.masks(&back, lim) }
+    meta.tries = cfg.tries; if fired > 0 { sim.health.given = esum }
+    say(Level::Info, format!("{} {:.2} million particles, grid {} mm, time step {:.4} µs{}", if fired > 0 { "Going on with" } else { "Starting:" }, sim.n as f64 / 1e6, cfg.dx, sim.dt, if sim.unit() > 1 { format!(", the head takes {} at once", sim.unit()) } else { String::new() }));
     let wall = || ((before + clock.elapsed().as_secs_f64()) * 10.0).round() / 10.0;
     let mut writer = match out { Some(d) => { std::fs::create_dir_all(d)?; Some(Writer::new(d.into(), meta.frames.len())) } None => None }; let mut rest = Arc::new(vec![]);
     let prepare = |sim: &Sim, meta: &mut Meta, fresh: bool| -> Result<Arc<Vec<[u16; 3]>>> { // particles to record in this stage
         meta.particles = sim.n; let Some(d) = out else { return Ok(Arc::new(vec![])) }; let mut k = pick(sim, cfg.solid); let inf = sim.gpu.take(col::INFO, Some(&k.ids[..nb.min(k.ids.len())]), nb)?; for i in 0..nb { k.mat[i] = inf[i].to_bits() as u8 } sim.gpu.record(&k.ids, nm * iw * ih)?; if !fresh { return Ok(Arc::new(k.rest)) }
         let mut b = k.mat; b.extend(&k.tag); b.extend(&k.size); b.extend_from_slice(bytemuck::cast_slice(&k.rest)); std::fs::write(d.join(format!("static{}.bin", meta.stages.len())), zstd::bulk::compress(&b, 1)?)?; meta.n = meta.n.max(k.ids.len()); meta.stages.push(k.ids.len()); Ok(Arc::new(k.rest)) };
     if out.is_some() { rest = prepare(&sim, &mut meta, !resumed)? } else { meta.particles = sim.n }
-    let save = |meta: &Meta, ready: usize| -> Result<()> { let Some(d) = out else { return Ok(()) }; let m = Meta { frames: meta.frames[..ready].to_vec(), ..meta.clone() }; let tmp = d.join("meta.tmp"); std::fs::write(&tmp, serde_json::to_vec(&m)?)?;
-        for i in 0..30 { match std::fs::rename(&tmp, d.join("meta.json")) { Ok(_) => break, Err(e) if i == 29 => return Err(e.into()), _ => std::thread::sleep(std::time::Duration::from_millis(40)) } } Ok(()) }; // Windows: a reader may have it open
+    let save = |meta: &Meta, ready: usize| -> Result<()> { let Some(d) = out else { return Ok(()) }; let m = Meta { frames: meta.frames[..ready].to_vec(), ..meta.clone() }; write_meta(d, &m) };
     let mut nxt: Vec<Option<f64>> = sim.s.shots.iter().map(|q| q.delay).collect(); let auto: Vec<bool> = nxt.iter().map(Option::is_none).collect(); nxt[0] = nxt[0].or(Some(0.0)); let (mut cancelled, mut last_save) = (false, Instant::now()); let bullet_ids: Vec<i32> = (0..nb as i32).collect();
     // a bullet that is through the armour is followed until it has stopped in the head or left it
     let flying = |sim: &Sim, tracks: &[Track]| match &cfg.head { Some(h) if cfg.run.is_none() => tracks.iter().any(|t| t.verdict == Some("perforated") && t.last.vz > 15.0 && t.last.lost < 0.5 && t.last.tip < sim.s.thick + cfg.standoff + h.depth + 5.0 && sim.t - t.t0.unwrap() < cfg.tmax), _ => false };
@@ -204,7 +206,7 @@ pub fn simulate(cfg: &Config, lib: &Library, out: Option<&Path>, stop: &dyn Fn()
                 sim.settle(24.0, sim.s.back + tracks[..fired].iter().map(|t| t.peak).fold(0.0, f64::max) + 3.0)?; let q = sim.s.stage_of[fired];
                 if q != sim.stage { sim.refine(q)?; back = Back::new(&sim); skin = skin_of(&sim); for t in &mut tracks { t.masks(&back, lim) } if out.is_some() { rest = prepare(&sim, &mut meta, true)? } else { meta.particles = sim.n } }
             }
-            sim.fire(fired)?; close = sim.t + 40.0 - 1e-6; esum += tracks[fired].e0; fired += 1;
+            sim.fire(fired)?; close = sim.t + 40.0 - 1e-6; esum += tracks[fired].e0; fired += 1; sim.health.given = esum; say(Level::Info, format!("Shot {fired} fired at {:.1} µs with {:.0} J", sim.t, tracks[fired - 1].e0));
         }
         let g = &sim.gpu; let three = |c: usize, ids: &[i32]| -> Result<Vec<[f64; 3]>> { let a: Vec<Vec<f32>> = (0..3).map(|i| g.take(c + i, Some(ids), ids.len())).collect::<Result<_>>()?; Ok((0..ids.len()).map(|i| [a[0][i] as f64, a[1][i] as f64, a[2][i] as f64]).collect()) };
         let (bx, bv, q) = (three(col::X, &bullet_ids)?, three(col::VX, &bullet_ids)?, three(col::X, &back.ids)?); let bvz: Vec<f64> = g.take(col::VX + 2, Some(&back.ids), back.ids.len())?.iter().map(|&v| v as f64).collect(); let idle = |ids: &[i32]| -> Result<Vec<bool>> { Ok(g.take(col::INFO, Some(ids), ids.len())?.iter().map(|f| f.to_bits() & (col::DEAD | col::WAIT) == 0).collect()) }; let (blive, ba) = (idle(&bullet_ids)?, idle(&back.ids)?);
@@ -220,9 +222,9 @@ pub fn simulate(cfg: &Config, lib: &Library, out: Option<&Path>, stop: &dyn Fn()
             // broken when enough of it has torn, or when a bullet is well past the skin around it
             let deep = tracks[..fired].iter().map(|t| t.last.tip).fold(0.0, f64::max) - sim.s.thick - cfg.standoff; let most = z.last().copied().unwrap_or(0.0); if rec.hole > hurt || deep > cfg.head.as_ref().map_or(0.0, |h| h.skin) + most.max(0.0) + 4.0 || meta.frames.last().is_some_and(|f| f.deep > 0.0) { rec.deep = deep.max(0.0) } rec.eh = su[2] + su[5];
         }
-        if ![rec.v, rec.ke, rec.kea, rec.eh].iter().all(|v| v.is_finite()) || rec.ke + rec.kea + rec.eh + rec.wa + rec.wb > 1.15 * esum.max(1e-9) { eprintln!("unstable at {} us: v {} ke {} kea {} eh {} wa {} wb {} of {}", rec.t, rec.v, rec.ke, rec.kea, rec.eh, rec.wa, rec.wb, esum); bail!(Unstable) } // energy can only be used up
+        if ![rec.v, rec.ke, rec.kea, rec.eh].iter().all(|v| v.is_finite()) || rec.ke + rec.kea + rec.eh + rec.wa + rec.wb > 1.15 * esum.max(1e-9) { say(Level::Warning, format!("Energy is out of balance at {:.1} µs: {:.0} J, but the bullets brought {esum:.0} J", rec.t, rec.ke + rec.kea + rec.eh + rec.wa + rec.wb)); bail!(Unstable) } // energy can only be used up
         if let Some(w) = &mut writer { let (p, x) = w.buffers(rest.len() * 6, nm * iw * ih)?; let e = &sim.s.ext; let ev = g.frame(&Pack { ext: [e[0] as f32, e[1] as f32, e[2] as f32], vtop: vtop as f32 }, &p, nm, iw, ih, rx0, px, sim.s.symx, sim.s.ox, (1 + sim.s.symy as u8) as f64 / 40.0, &x)?; w.send(Job { fr: meta.frames.len(), ev, p, x, rest: rest.clone() })? }
-        if let Some(p) = &mut probe { p(&sim, &rec) } meta.frames.push(rec); meta.wall = wall(); meta.cells = sim.blocks * 64; meta.ram = crate::usage::peak(); meta.vram = crate::gpu::held();
+        if let Some(p) = &mut probe { p(&sim, &rec) } if rec.dent > 0.05 && meta.frames.last().is_some_and(|f| f.dent <= 0.05) { say(Level::Info, format!("Something reached the head at {:.1} µs", rec.t)) } meta.frames.push(rec); meta.health = sim.health.clone(); meta.wall = wall(); meta.cells = sim.blocks * 64; meta.ram = crate::usage::peak(); meta.vram = crate::gpu::held();
         let done = tracks.iter().filter(|t| t.verdict.is_some()).count(); let cur = if fired > 0 { let q = &tracks[fired - 1]; let lim = match cfg.run { Some(r) if fired == ns => r, _ if q.verdict.is_none() => cfg.tmax, _ => cfg.least.max(1.0) }; ((sim.t - q.t0.unwrap()) / lim).min(1.0) } else { 0.0 }; meta.progress = ((fired.max(1) - 1) as f64 + cur) / ns as f64;
         match stop() {
             Ask::Stop => { cancelled = done < ns; break }
@@ -236,18 +238,31 @@ pub fn simulate(cfg: &Config, lib: &Library, out: Option<&Path>, stop: &dyn Fn()
     let gone = tracks[ns - 1].verdict == Some("perforated"); let f = meta.frames.iter().find(|f| gone && f.t >= tracks[ns - 1].end - 1e-3).or(meta.frames.last()).unwrap().clone(); let r: Vec<ShotResult> = tracks.iter().map(|t| t.result(&sim.s)).collect(); let rank = |v: &str| RANK.iter().position(|q| *q == v).unwrap(); let mut worst = if cancelled { r[0].clone() } else { r.iter().min_by_key(|q| rank(&q.verdict)).unwrap().clone() }; let kept = 1.0 - worst.lost;
     let top = r.iter().max_by(|a, b| a.bulge.total_cmp(&b.bulge)).unwrap(); if cancelled { worst.verdict = "cancelled".into() } worst.vr = r.iter().map(|q| q.vr).fold(0.0, f64::max); worst.bulge = top.bulge; worst.bulge_t = top.bulge_t; worst.over = r.iter().any(|q| q.over); worst.vend = r.iter().filter(|q| q.over).map(|q| q.vend).fold(worst.vend, f64::max); worst.timeout = r.iter().any(|q| q.timeout); worst.e0 = esum;
     meta.result = Some(Outcome { worst, travel: f.travel, kept, shots: r, energy: Energy { bullet_ke: f.ke, armor_ke: f.kea, bullet_work: f.wb, armor_work: f.wa, head: f.eh, other: esum - f.ke - f.kea - f.wb - f.wa - f.eh }, head: cfg.head.as_ref().map(|h| { let top = |g: fn(&Frame) -> f64| meta.frames.iter().map(g).fold(0.0, f64::max); let depth = top(|f| f.deep); HeadResult { touched: top(|f| f.dent) > 0.2, dent: top(|f| f.dent), broken: top(|f| f.hole) > hurt || depth > 0.0, depth, through: depth > h.depth + 2.0, energy: top(|f| f.eh) } }) });
-    if let Some(w) = &mut writer { w.finish()? } if let Err(e) = keep(&sim, &meta, &mut tracks, fired, esum, close) { eprintln!("The state for going on later was not saved: {e:#}") } meta.status = "done".into(); meta.progress = 1.0; meta.wall = wall(); save(&meta, meta.frames.len())?; Ok(meta)
+    if let Some(w) = &mut writer { w.finish()? } if let Err(e) = keep(&sim, &meta, &mut tracks, fired, esum, close) { say(Level::Warning, format!("The state for going on later was not saved: {e:#}")) } meta.status = "done".into(); meta.progress = 1.0; meta.wall = wall(); save(&meta, meta.frames.len())?; let r = meta.result.as_ref().unwrap(); let h = &sim.health; say(Level::Info, format!("Finished in {:.0} s: {}, {:.0} µs, {} steps", meta.wall, r.worst.verdict, sim.t, sim.steps)); say(Level::Info, format!("Energy at the end: {:.0} J moving and {:.0} J used up, of {:.0} J. {} particles left the grid", h.moving, h.used, h.given, h.lost)); Ok(meta)
 }
 
 /// inner face of the skin, if there is a head
 fn skin_of(s: &Sim) -> Option<Back> { s.slabs.get(s.na).map(|b| Back::plane(s, b, b.nz - 1)) }
 
+fn write_meta(d: &Path, m: &Meta) -> Result<()> {
+    let tmp = d.join("meta.tmp"); std::fs::write(&tmp, serde_json::to_vec(m)?)?;
+    for i in 0..30 { match std::fs::rename(&tmp, d.join("meta.json")) { Ok(_) => break, Err(e) if i == 29 => return Err(e.into()), _ => std::thread::sleep(std::time::Duration::from_millis(40)) } } Ok(()) // Windows: a reader may have it open
+}
+/// from the start, with steps half as long
+fn again(cfg: &Config, lib: &Library, out: Option<&Path>, stop: &dyn Fn() -> Ask) -> Result<Meta> {
+    say(Level::Warning, "The run starts over with shorter time steps"); if let Some(d) = out {
+        // first tell the window that the recording is void, then remove it
+        if let Ok(m) = crate::player::read_meta(d) { write_meta(d, &Meta { tries: cfg.tries + 1, status: "running".into(), frames: vec![], stages: vec![], progress: 0.0, result: None, ..m })? }
+        for f in std::fs::read_dir(d)?.flatten() { let n = f.file_name(); let n = n.to_string_lossy(); if n.ends_with(".zst") || n.starts_with("static") { let _ = std::fs::remove_file(f.path()); } } }
+    simulate(&Config { cfl: Some(0.4), tries: cfg.tries + 1, ..cfg.clone() }, lib, out, stop, None, None)
+}
+
 /// Goes on from the saved state in `out`; `cfg` may ask for a longer run than before.
 pub fn resume(cfg: &Config, lib: &Library, out: &Path, stop: &dyn Fn() -> Ask) -> Result<Meta> {
-    match simulate(cfg, lib, Some(out), stop, None, Some(state::load(out)?)) { Err(e) if e.is::<Unstable>() => { let _ = std::fs::remove_file(out.join(state::FILE)); simulate(&Config { cfl: Some(0.4), ..cfg.clone() }, lib, Some(out), stop, None, None) } r => r }
+    let s = state::load(out)?; let cfg = &Config { tries: s.notes.meta.tries, ..cfg.clone() }; match simulate(cfg, lib, Some(out), stop, None, Some(s)) { Err(e) if e.is::<Unstable>() => { let _ = std::fs::remove_file(out.join(state::FILE)); again(cfg, lib, Some(out), stop) } r => r }
 }
 
 /// As `simulate`, but a run that goes unstable is repeated with shorter time steps.
 pub fn simulate_safe(cfg: &Config, lib: &Library, out: Option<&Path>, stop: &dyn Fn() -> Ask) -> Result<Meta> {
-    match simulate(cfg, lib, out, stop, None, None) { Err(e) if e.is::<Unstable>() => simulate(&Config { cfl: Some(0.4), ..cfg.clone() }, lib, out, stop, None, None), r => r }
+    match simulate(cfg, lib, out, stop, None, None) { Err(e) if e.is::<Unstable>() => again(cfg, lib, out, stop), r => r }
 }

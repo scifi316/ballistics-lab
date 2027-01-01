@@ -22,8 +22,10 @@ pub fn read_meta(dir: &Path) -> Result<Meta> { let mut m: Meta = serde_json::fro
 impl Player {
     pub fn open(dir: &Path, id: &str) -> Result<Player> { let meta = read_meta(dir)?; if meta.frames.is_empty() { bail!("no frames yet") } let mut p = Player { id: id.into(), dir: dir.into(), at: 0, playing: meta.status == "done", meta, stat: vec![], cache: Default::default(), clock: 0.0, head: 0.0 }; p.statics()?; Ok(p) }
     fn statics(&mut self) -> Result<()> { let n = self.meta.frames.iter().map(|f| f.stage).max().unwrap_or(0); while self.stat.len() <= n { self.stat.push(Arc::new(load_static(&self.dir, &self.meta, self.stat.len())?)) } Ok(()) }
-    /// pick up new frames while a run is still being calculated
-    pub fn refresh(&mut self) { if self.meta.status == "done" { return } if let Ok(m) = read_meta(&self.dir) { let end = self.at + 1 >= self.meta.frames.len(); if m.frames.len() >= self.meta.frames.len() { self.meta = m; let _ = self.statics(); if end && !self.playing { self.at = self.meta.frames.len() - 1 } } } }
+    /// names what is on screen for the painter, which keeps pictures: a run that starts over uses the same frame numbers again
+    pub fn key(&self) -> String { format!("{}/{}", self.id, self.meta.tries) }
+    /// Picks up new frames while a run is still being calculated. False if the run has started over: then nothing of this recording is valid any more.
+    pub fn refresh(&mut self) -> bool { if self.meta.status == "done" { return true } if let Ok(m) = read_meta(&self.dir) { if m.tries != self.meta.tries { return false } let end = self.at + 1 >= self.meta.frames.len(); if m.frames.len() >= self.meta.frames.len() { self.meta = m; let _ = self.statics(); if end && !self.playing { self.at = self.meta.frames.len() - 1 } } } true }
     pub fn seek(&mut self, i: usize) { self.at = i.min(self.meta.frames.len() - 1); self.head = self.meta.frames[self.at].t }
     /// the frame if it is loaded; otherwise it starts loading, with the next few
     pub fn picture(&self, ctx: &egui::Context) -> Option<Arc<Picture>> {

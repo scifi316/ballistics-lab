@@ -27,6 +27,8 @@ impl Mat {
 #[repr(C)]
 struct GridIn { nx: c_int, ny: c_int, nz: c_int, nf: c_int, dx: f32, inv: f32, sx: c_int, sy: c_int, mu: f32, clamp: c_int, cz1: f32, hf: c_int, k: [*const f32; 3], lut: [*const i32; 3], nlut: [c_int; 3], mask: *const i32, grp: *const i32, fill: *const f32, rho: *const f32, bulk: *const f32, unit: *const f32, stiff: *const f32 }
 pub struct Grid { pub k: [Vec<f64>; 3], pub nf: usize, pub dx: f64, pub sx: i32, pub sy: i32, pub mu: f64, pub clamp: i32, pub cz1: f64, pub hf: i32, pub mask: Vec<i32>, pub grp: Vec<i32>, pub fill: Vec<f32>, pub rho: Vec<f32>, pub bulk: Vec<f32>, pub unit: Vec<f32>, pub stiff: Vec<f32> }
+/// What the solver keeps an eye on: energy used up and moving (in 2^-30 J), particles that left the grid, top speed in km/s
+#[repr(C)] #[derive(Default, Clone, Copy)] pub struct Watch { pub work: i64, pub moving: i64, pub lost: i64, pub top: f32 }
 #[repr(C)] pub struct Pack { pub ext: [f32; 3], pub vtop: f32 }
 
 extern "C" {
@@ -39,6 +41,7 @@ extern "C" {
     fn bl_bonds(s: *mut c_void, n: c_int, idx: *const i32, st: *const f32, pair: *const i32) -> c_int;
     fn bl_bond_strength(s: *mut c_void, out: *mut f32) -> c_int;
     fn bl_affine(s: *mut c_void) -> c_int; fn bl_press(s: *mut c_void) -> c_int; fn bl_damp(s: *mut c_void, d: f32) -> c_int; fn bl_dt(s: *mut c_void, d: f32, rate: *const c_int, nf: c_int) -> c_int; fn bl_awake(s: *mut c_void) -> c_int;
+    fn bl_watch(s: *mut c_void, o: *mut Watch) -> c_int;
     fn bl_rebin(s: *mut c_void, order: c_int, reach: f32, vmax: *mut f32, active: *mut c_int) -> c_int;
     fn bl_stage(s: *mut c_void, stage: c_int, full: c_int, phase: c_int) -> c_int;
     fn bl_fire(s: *mut c_void, a: c_int, b: c_int) -> c_int; fn bl_settle(s: *mut c_void, z0: f32, z1: f32) -> c_int;
@@ -91,6 +94,7 @@ impl Gpu {
     pub fn awake(&self) -> Result<()> { unsafe { ok(bl_awake(self.0)) } }
     pub fn damp(&self, d: f64) -> Result<()> { unsafe { ok(bl_damp(self.0, d as f32)) } }
     /// top speed, blocks in use
+    pub fn watch(&self) -> Result<Watch> { let mut w = Watch::default(); unsafe { ok(bl_watch(self.0, &mut w))? } Ok(w) }
     pub fn rebin(&self, order: bool, reach: f64) -> Result<(f32, usize)> { let (mut v, mut n) = (0., 0); unsafe { ok(bl_rebin(self.0, order as _, reach as f32, &mut v, &mut n))? } Ok((v, n as usize)) }
     pub fn stage(&self, k: usize, full: bool, phase: usize) -> Result<()> { unsafe { ok(bl_stage(self.0, k as _, full as _, phase as _)) } }
     pub fn fire(&self, a: usize, b: usize) -> Result<()> { unsafe { ok(bl_fire(self.0, a as _, b as _)) } }

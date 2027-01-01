@@ -303,7 +303,7 @@ __global__ void k_bond_break(int n, Part p, Grid g, const int* where, const int*
 // side by side in memory, so it is added up in the memory the threads of a block share. `label` tells the groups apart.
 // full: also store stress and pressure, needed for recording and before a new block layout
 // GO: go straight on to the next scatter, into a second grid. Then velocity and momentum matrix never leave the registers either.
-template <bool GO> __global__ void k_update(int n, int off, Part p, Grid g, const unsigned* label, const float4* gv, float2* pnext, int full, float4* out, float* gm) {
+template <bool GO> __global__ void k_update(int n, int off, Part p, Grid g, const unsigned* label, const float4* gv, float2* pnext, int full, float4* out, float* gm, long long* watch) {
     const int t0 = off + blockIdx.x * blockDim.x + threadIdx.x, i = min(t0, n - 1); unsigned info = INF(i); bool on = t0 < n && !(info & IDLE); const int f = (info >> 8) & 255; const float dt = g.dt[f];
     // number the groups of this block: 0 for the first, one more at every change of label. Loose debris can have a group for every particle.
     __shared__ long long amount[256], total[256]; __shared__ int heads[9]; const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31; amount[threadIdx.x] = total[threadIdx.x] = 0;
@@ -324,13 +324,13 @@ template <bool GO> __global__ void k_update(int n, int off, Part p, Grid g, cons
     }
     __syncthreads(); if (on && total[team] > 0) div = (float)amount[team] / (float)total[team] * (1.6e7f / 1.1e9f) / dt;
     __syncthreads(); amount[threadIdx.x] = total[threadIdx.x] = 0; __syncthreads();
-    Sym s; Ax ax, ay, az; float press = 0, J1 = 1, X1 = 0, Y1 = 0, Z1 = 0;
+    Sym s; Ax ax, ay, az; bool gone = false; float press = 0, J1 = 1, X1 = 0, Y1 = 0, Z1 = 0;
     if (on) {
     X1 = F(X) + dt * v.x; Y1 = F(Y) + dt * v.y; Z1 = F(Z) + dt * v.z;
     if (g.sx >= 0 && X1 < g.px[g.sx]) X1 = 2 * g.px[g.sx] - X1;
     if (g.sy >= 0 && Y1 < g.py[g.sy]) Y1 = 2 * g.py[g.sy] - Y1;
         if (!GO) { F(VX) = v.x; F(VY) = v.y; F(VZ) = v.z; } F(X) = X1; F(Y) = Y1; F(Z) = Z1;
-        if (!(X1 > g.kx[3] && Y1 > g.ky[3] && Z1 > g.kz[3] && X1 < g.kx[g.nx - 4] && Y1 < g.ky[g.ny - 4] && Z1 < g.kz[g.nz - 4])) { INF(i) = info | DEAD; on = false; }
+        if (!(X1 > g.kx[3] && Y1 > g.ky[3] && Z1 > g.kz[3] && X1 < g.kx[g.nx - 4] && Y1 < g.ky[g.ny - 4] && Z1 < g.kz[g.nz - 4])) { INF(i) = info | DEAD; on = false; gone = true; }
     }
     if (on) {
     ax = axis(X1, g.kx, g.px, g.lx, g.inv); ay = axis(Y1, g.ky, g.py, g.ly, g.inv); az = axis(Z1, g.kz, g.pz, g.lz, g.inv);
@@ -463,6 +463,12 @@ template <bool GO> __global__ void k_update(int n, int off, Part p, Grid g, cons
         if (!GO) { F(C0) = c0.x; F(C1) = c0.y; F(C2) = c0.z; F(C3) = c1.x; F(C4) = c1.y; F(C5) = c1.z; F(C6) = c2.x; F(C7) = c2.y; F(C8) = c2.z; }
         if (lead) { const float share = fminf((float)total[team], 6.4e7f) * .0625f; atomicAdd((Pair*)&pnext[node(g, f, ax.e, ay.e, az.e)], pair(clampf(mean, -4, 4) * .25f * share, share)); }        // the first of each group passes its pressure on, for contact
     }
+    if (gone) { atomicAdd((Pair*)&watch[2], (Pair)1); atomicAdd((Pair*)&watch[4], (Pair)(long long)(F(W_) * 1.07374e9f)); }
+    if (!GO) { // the watch: energy used up so far, moving energy and top speed. Added up in the pass before each look, so it costs next to nothing
+        amount[threadIdx.x] = total[threadIdx.x] = 0; __shared__ unsigned top; if (threadIdx.x == 0) top = 0; __syncthreads();
+        if (on) { const float s2 = dot(v, v); atomicAdd((Pair*)&amount[warp], (Pair)(long long)rintf(F(W_) * 1.07374e9f)); atomicAdd((Pair*)&total[warp], (Pair)(long long)(.5f * m * s2 * 1.07374e9f)); const unsigned u = __float_as_uint(s2); if (u > top) atomicMax(&top, u); }
+        __syncthreads(); if (threadIdx.x < 8) { atomicAdd((Pair*)&watch[0], (Pair)amount[threadIdx.x]); atomicAdd((Pair*)&watch[1], (Pair)total[threadIdx.x]); } if (threadIdx.x == 8) atomicMax((unsigned*)&watch[3], top);
+    }
     if (GO) { if (!on) { ax = axis(g.px[4], g.kx, g.px, g.lx, g.inv); ay = axis(g.py[4], g.ky, g.py, g.ly, g.inv); az = axis(g.pz[4], g.kz, g.pz, g.lz, g.inv); } scatter(on, f, ax, ay, az, m, room, mv, c0, c1, c2, g, out, gm); }
 }
 
@@ -510,7 +516,7 @@ struct Solver {
     int span = 0; bool ready[16]{};      // nodes in one grid; which fields have scattered already
     int rate[16], ps[16], pe[16], bs[17]; bool laid = false, asleep = true;      // fields: steps per update, first particle and the one after the last, first block. laid: particles are in order, all of them. asleep: nothing has come near the head yet
     bool soft = false; int n = 0, live = 0, na = 0, nc = 0, nm = 0, nbond = 0; float dt = 0; Grid g{}; Part p{};
-    Buf cols, spare, key, key2, ord, ord2, where, flag, slot, list, cf, cslot, clist, tmp, gridf, gridi, gv, gm, pc, gb, gl, gs, bi, bs_, bp, ids, pack, img, tiny, sq; int nids = 0;
+    Buf watch, cols, spare, key, key2, ord, ord2, where, flag, slot, list, cf, cslot, clist, tmp, gridf, gridi, gv, gm, pc, gb, gl, gs, bi, bs_, bp, ids, pack, img, tiny, sq; int nids = 0;
     float* scratch = nullptr; unsigned* label = nullptr;       // label: which cell each particle was in when sorted
 };
 extern "C" const char* bl_error() { return msg; }
@@ -523,7 +529,7 @@ API bl_sync() { TRY(cudaDeviceSynchronize()); return 0; }
 API bl_mats(Solver* s, const Mat* m, int n) { s->nm = n; TRY(cudaMemcpyToSymbol(MT, m, n * sizeof(Mat))); return 0; }
 // particles in pid order, NCOL columns of n values
 API bl_particles(Solver* s, int n, const float* const* cols, float dt) {
-    s->n = s->live = n; s->laid = false; s->dt = dt; const size_t st = ((size_t)n * 4 + 255) & ~(size_t)255;
+    if (s->watch.need(64)) return 1; TRY(cudaMemset(s->watch.p, 0, 64)); s->n = s->live = n; s->laid = false; s->dt = dt; const size_t st = ((size_t)n * 4 + 255) & ~(size_t)255;
     if (s->cols.need(st * NCOL, 1) || s->spare.need(st) || s->key.need(st) || s->key2.need(st) || s->ord.need(st) || s->ord2.need(st) || s->where.need(st)) return 1;
     for (int k = 0; k < NCOL; k++) { s->p.c[k] = (float*)((char*)s->cols.p + st * k); if (cols[k]) TRY(cudaMemcpy(s->p.c[k], cols[k], (size_t)n * 4, cudaMemcpyHostToDevice)); else TRY(cudaMemset(s->p.c[k], 0, (size_t)n * 4)); }
     s->scratch = (float*)s->spare.p; RUN(k_where, n, (int*)s->p.c[PID], (int*)s->where.p); return 0;
@@ -559,6 +565,9 @@ API bl_awake(Solver* s) { s->asleep = false; return 0; }
 API bl_damp(Solver* s, float d) { s->g.damp = d; return 0; }
 
 // list the blocks that hold material and sort particles by cell; returns the top speed
+struct Watch { long long work, moving, lost; float top; };
+// reads the watch and starts the next look; lost particles go on adding up
+API bl_watch(Solver* s, Watch* o) { long long w[4]; TRY(cudaMemcpy(w, s->watch.p, 32, cudaMemcpyDeviceToHost)); long long left; TRY(cudaMemcpy(&left, (long long*)s->watch.p + 4, 8, cudaMemcpyDeviceToHost)); o->work = w[0] + left; o->moving = w[1]; o->lost = w[2]; const unsigned u = (unsigned)w[3]; float f; memcpy(&f, &u, 4); o->top = sqrtf(f); w[1] = w[3] = 0; TRY(cudaMemcpy(s->watch.p, w, 32, cudaMemcpyHostToDevice)); return 0; }
 API bl_rebin(Solver* s, int order, float reach, float* vmax, int* active) {
     const Grid& g = s->g; const int n = s->n, nb = g.nb3 * g.nf; int* tiny = (int*)s->tiny.p; TRY(cudaMemset(tiny, 0, 64)); TRY(cudaMemset(s->flag.p, 0, (size_t)nb * 4));
 #ifdef CHECK_ROOM
@@ -618,8 +627,8 @@ API bl_stage(Solver* s, int stage, int full, int phase) {
         case CONTACT: RUN(k_contact, nc * 64, g, s->dt, (int*)s->clist.p + 1, gv, gm, s->nbond > 0, gb, gl, nc, s->soft ? (float*)s->gs.p : nullptr); break;
         case EDGES: if (g.clamp) return each(any, [&](int a, int b, float4* v) { NODE(k_edges, g, list, v); return 0; }); break;
         case BREAK: if (s->nbond && nc) RUN(k_bond_break, s->nbond, s->p, g, (int*)s->where.p, (int*)s->bi.p, (float*)s->bs_.p, (int*)s->bp.p, (int*)s->cslot.p, nc, gl); break;
-        case UPDATE: { static const bool apart = getenv("BL_APART") != nullptr; const bool go = !full && !apart;
-            if (each(done, [&](int a, int b, float4* v) { float4* o = gv + (g.at[a] ? 0 : s->span); if (go) { NODE(k_clear, o, gm); PART(k_update<true>, s->p, g, s->label, v, pc, 0, o, gm); } else PART(k_update<false>, s->p, g, s->label, v, pc, full, nullptr, nullptr); return 0; })) return 1;
+        case UPDATE: { static const bool apart = getenv("BL_APART") != nullptr; const bool go = !full && !apart; if (full) TRY(cudaMemsetAsync(s->watch.p, 0, 16));
+            if (each(done, [&](int a, int b, float4* v) { float4* o = gv + (g.at[a] ? 0 : s->span); if (go) { NODE(k_clear, o, gm); PART(k_update<true>, s->p, g, s->label, v, pc, 0, o, gm, (long long*)s->watch.p); } else PART(k_update<false>, s->p, g, s->label, v, pc, full, nullptr, nullptr, (long long*)s->watch.p); return 0; })) return 1;
             if (go) for (int f = 0; f < g.nf; f++) if (done(f)) { s->ready[f] = true; s->g.at[f] = g.at[f] ? 0 : s->span; } } break;
     }
     return 0;
