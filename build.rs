@@ -6,6 +6,7 @@ fn main() {
     println!("cargo:rerun-if-changed=cuda/solver.cu");
     println!("cargo:rerun-if-changed=assets/icon.ico");
     println!("cargo:rerun-if-env-changed=CUDA_PATH");
+    println!("cargo:rerun-if-env-changed=BL_FLAGS");
     println!("cargo:rerun-if-env-changed=BL_QUICK"); // this card generation only, for quick builds
     let cuda = env::var("CUDA_PATH").map(PathBuf::from).unwrap_or_else(|_| {
         let all = std::fs::read_dir("C:/Program Files/NVIDIA GPU Computing Toolkit/CUDA").expect("install the NVIDIA CUDA toolkit");
@@ -24,6 +25,7 @@ fn main() {
     c.arg("-ccbin").arg(PathBuf::from(&cl).parent().unwrap());
     let st = c.args(["-lib", "-O3", "--use_fast_math", "-std=c++17", "-Xcompiler", "/MT", "-Xcompiler", "/O2", "-Xcudafe", "--display_error_number"])
         .args(if env::var("BL_QUICK").is_ok() { &["-gencode", "arch=compute_86,code=sm_86"][..] } else { &["-gencode", "arch=compute_75,code=sm_75", "-gencode", "arch=compute_86,code=sm_86", "-gencode", "arch=compute_89,code=[sm_89,compute_89]"][..] })
+        .args(env::var("BL_FLAGS").unwrap_or_default().split_whitespace()) // trials: more options for nvcc
         .arg("-o").arg(&lib).arg("cuda/solver.cu").status().expect("nvcc did not start");
     assert!(st.success(), "nvcc failed");
     println!("cargo:rustc-link-search=native={}", out.display());

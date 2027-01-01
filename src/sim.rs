@@ -227,7 +227,7 @@ impl Sim {
         let unit = self.unit(); let k = k.div_ceil(unit) * unit;
         for q in 0..k {
             if self.left <= 0 {
-                let t = std::time::Instant::now(); let k = self.every(); let order = self.calls == 0 || self.calls >= tidy(); if order { self.calls = 0 } let (v, b) = self.gpu.rebin(order, 2.0 * k * self.dt)?; self.left = k as i32; self.blocks = b; self.top = v as f64; if let Some(p) = &mut self.time { self.gpu.sync()?; p[10] += t.elapsed().as_secs_f64() }
+                let t = std::time::Instant::now(); let k = self.every().min(cap()).max(self.unit() as f64); let order = self.calls == 0 || self.calls >= tidy(); if order { self.calls = 0 } let (v, b) = self.gpu.rebin(order, 2.0 * k * self.dt)?; self.left = k as i32; self.blocks = b; self.top = v as f64; if let Some(p) = &mut self.time { self.gpu.sync()?; p[10] += t.elapsed().as_secs_f64() }
                 if !v.is_finite() { say(Level::Warning, format!("A particle speed is no longer a number at {:.1} µs", self.t)); bail!(Unstable) } self.look()?;
             }
             self.left -= 1; self.calls += 1; let full = self.left == 0 || q == k - 1;
@@ -298,3 +298,5 @@ impl std::fmt::Display for Unstable { fn fmt(&self, f: &mut std::fmt::Formatter)
 impl std::error::Error for Unstable {}
 /// steps between two sorts of the particles
 fn tidy() -> u32 { std::env::var("BL_ORDER").ok().and_then(|v| v.parse().ok()).unwrap_or(15) }
+/// tests only: most steps between two looks at where the particles are
+fn cap() -> f64 { std::env::var("BL_CAP").ok().and_then(|v| v.parse().ok()).unwrap_or(1e9) }
